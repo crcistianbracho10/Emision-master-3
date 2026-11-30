@@ -45,16 +45,16 @@ const HILOS = process.env.FFMPEG_THREADS || String(Math.max(1, Math.round(nucleo
 // Perfil de estabilidad para contenedor limitado a aproximadamente 0.5 CPU.
 // Resolución/FPS moderados para evitar que FFmpeg caiga por debajo de 1.00x.
 // ---------------------------------------------------------------
-const PERFIL = { nombre: '576p', w: 1024, h: 576, kbps: 1800, preset: 'ultrafast' };
-// Bitrate de video configurable por variable de entorno; 1800 kbps por defecto.
-const BITRATE_VIDEO = Math.min(2200, Math.max(800, parseInt(process.env.BITRATE_VIDEO, 10) || 1800)); // kbps
+const PERFIL = { nombre: '648p', w: 1152, h: 648, kbps: 2000, preset: 'ultrafast' };
+// Bitrate de video configurable por variable de entorno; 2000 kbps por defecto.
+const BITRATE_VIDEO = Math.min(2200, Math.max(800, parseInt(process.env.BITRATE_VIDEO, 10) || 2000)); // kbps
 const BITRATE_AUDIO = Math.max(64, Math.min(96, parseInt(process.env.BITRATE_AUDIO, 10) || 96)); // kbps
-// FPS configurable: por defecto 18; permite ajustar entre 12 y 30 desde el panel de variables.
-const FPS_SALIDA = Math.min(30, Math.max(12, parseInt(process.env.FPS_SALIDA, 10) || 18));
+// FPS configurable: por defecto 15 para dar margen a 648p en CPU limitada; permite ajustar entre 12 y 30.
+const FPS_SALIDA = Math.min(30, Math.max(12, parseInt(process.env.FPS_SALIDA, 10) || 15));
 // GOP de 2 segundos para mantener una cadencia regular de cuadros clave.
 const SEGUNDOS_CUADRO_CLAVE = 2;
 // Logo del canal: el tamaño se cambia con la variable de entorno LOGO_TAMANO (en píxeles).
-// La posición es FIJA (medida sobre el lienzo de 1080p; luego todo se reduce a 720p).
+// La posición es FIJA (medida sobre el lienzo de 1080p; se adapta a la salida 648p).
 const LOGO_TAMANO = Math.max(40, parseInt(process.env.LOGO_TAMANO, 10) || 245);
 const LOGO_X = 170; // fijo: distancia al borde
 const LOGO_Y = 75;  // fijo: distancia al borde de arriba
@@ -1186,8 +1186,8 @@ async function motorCanalC() {
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
             const modoC = (datasetConfig.ajustes || AJUSTES_DEFECTO).modoCodificacion || 'equilibrado';
-            const scaleFlags = modoC === 'calidad' ? 'lanczos' : (modoC === 'ligero' ? 'bicubic' : 'bicubic');
-            // La composición se realiza directamente a 576p para reducir consumo de CPU.
+            const scaleFlags = modoC === 'calidad' ? 'lanczos' : (modoC === 'ligero' ? 'fast_bilinear' : 'bicubic');
+            // La composición se realiza directamente a 648p para evitar escalados redundantes.
             const sel = PERFIL;
             const kbpsV = BITRATE_VIDEO || sel.kbps;
             const bitrateV = `${kbpsV}k`;
@@ -1219,7 +1219,7 @@ async function motorCanalC() {
             ];
 
             // Videos sin logo y sin banner (intros, publicidad, clasificación, "a continuación"):
-            // se escalan directamente a 576p, sin pasar por un lienzo mayor (ahorra CPU).
+            // se escalan directamente a 648p, sin pasar por un lienzo mayor.
             const directo720 = !video.logo && !video.permiteBanner;
 
             // Logo: tamaño desde LOGO_TAMANO; posición fija (LOGO_X, LOGO_Y)
