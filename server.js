@@ -42,14 +42,17 @@ const ARCHIVO_AVISO_SIGUIENTE = '/tmp/aviso_programa_siguiente.txt';
 const HILOS = process.env.FFMPEG_THREADS || String(Math.max(1, Math.round(nucleosDisponibles())));
 
 // ---------------------------------------------------------------
-// Calidad de salida: SIEMPRE 720p (1280x720). No hay selector ni modo automático.
+// Perfil de estabilidad para contenedor limitado a aproximadamente 0.5 CPU.
+// Resolución/FPS moderados para evitar que FFmpeg caiga por debajo de 1.00x.
 // ---------------------------------------------------------------
-const PERFIL = { nombre: '720p', w: 1280, h: 720, kbps: 1000, preset: 'ultrafast' };
-const BITRATE_VIDEO = Math.max(0, parseInt(process.env.BITRATE_VIDEO, 10) || 0); // kbps; 0 = el del perfil (1000)
-const BITRATE_AUDIO = Math.max(32, parseInt(process.env.BITRATE_AUDIO, 10) || 96); // kbps
-const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 24));
-// Cada cuántos segundos hay un cuadro clave. Menos segundos = el reproductor arranca más rápido (sin irse tanto del vivo).
-const SEGUNDOS_CUADRO_CLAVE = 1.5;
+const PERFIL = { nombre: '576p', w: 1024, h: 576, kbps: 1800, preset: 'ultrafast' };
+// Bitrate de video configurable por variable de entorno; 1800 kbps por defecto.
+const BITRATE_VIDEO = Math.min(2200, Math.max(800, parseInt(process.env.BITRATE_VIDEO, 10) || 1800)); // kbps
+const BITRATE_AUDIO = Math.max(64, Math.min(96, parseInt(process.env.BITRATE_AUDIO, 10) || 96)); // kbps
+// FPS configurable: por defecto 18; permite ajustar entre 12 y 30 desde el panel de variables.
+const FPS_SALIDA = Math.min(30, Math.max(12, parseInt(process.env.FPS_SALIDA, 10) || 18));
+// GOP de 2 segundos para mantener una cadencia regular de cuadros clave.
+const SEGUNDOS_CUADRO_CLAVE = 2;
 // Logo del canal: el tamaño se cambia con la variable de entorno LOGO_TAMANO (en píxeles).
 // La posición es FIJA (medida sobre el lienzo de 1080p; luego todo se reduce a 720p).
 const LOGO_TAMANO = Math.max(40, parseInt(process.env.LOGO_TAMANO, 10) || 245);
@@ -444,10 +447,12 @@ function iniciarRTMP() {
     try { hostRtmp = new URL(RTMP_URL).host; } catch (e) { hostRtmp = '(RTMP_URL no es una URL válida)'; }
     console.log(`📡 [RTMP] Conectando salida RTMP a ${hostRtmp} ...`);
     const proc = spawn('ffmpeg', [
-        '-fflags', '+nobuffer+genpts',
-        '-probesize', '500000',
-        '-analyzeduration', '500000',
-        '-i', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?buffer_size=8000000&fifo_size=500000&overrun_nonfatal=1`,
+        '-fflags', '+genpts+discardcorrupt',
+        '-thread_queue_size', '512',
+        '-probesize', '1000000',
+        '-analyzeduration', '1000000',
+        '-max_delay', '500000',
+        '-i', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?buffer_size=4194304&fifo_size=131072&overrun_nonfatal=1`,
         '-c:v', 'copy',
         '-c:a', 'copy',
         '-bsf:a', 'aac_adtstoasc',
@@ -1181,13 +1186,13 @@ async function motorCanalC() {
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
             const modoC = (datasetConfig.ajustes || AJUSTES_DEFECTO).modoCodificacion || 'equilibrado';
-            const scaleFlags = modoC === 'calidad' ? 'lanczos' : (modoC === 'ligero' ? 'fast_bilinear' : 'bilinear');
-            // La composición se realiza directamente a 720p para reducir consumo de CPU.
+            const scaleFlags = modoC === 'calidad' ? 'lanczos' : (modoC === 'ligero' ? 'bicubic' : 'bicubic');
+            // La composición se realiza directamente a 576p para reducir consumo de CPU.
             const sel = PERFIL;
             const kbpsV = BITRATE_VIDEO || sel.kbps;
             const bitrateV = `${kbpsV}k`;
-            const maxrateV = `${Math.round(kbpsV * 1.5)}k`; // permite ráfagas: sale más rápido cuando hace falta
-            const bufsizeV = `${Math.round(kbpsV * 3)}k`; // búfer más grande: evita que el reproductor se quede cargando
+            const maxrateV = `${Math.round(kbpsV * 1.15)}k`; // limita picos de bitrate para una salida más pareja
+            const bufsizeV = `${Math.round(kbpsV * 2)}k`; // búfer VBV moderado para suavizar variaciones
             const presetX264 = sel.preset;
             console.log(`\n📺 AIRE: ${video.desc}`);
             console.log(`⚙️ [CALIDAD] ${sel.nombre} fija | ${sel.w}x${sel.h} | video ${kbpsV}k + audio ${BITRATE_AUDIO}k | ${FPS_SALIDA} fps | cuadro clave cada ${SEGUNDOS_CUADRO_CLAVE}s | x264 ${presetX264} | hilos ${HILOS}`);
@@ -1214,7 +1219,7 @@ async function motorCanalC() {
             ];
 
             // Videos sin logo y sin banner (intros, publicidad, clasificación, "a continuación"):
-            // se escalan directo a 720p, sin pasar por el lienzo de 1080p (ahorra CPU).
+            // se escalan directamente a 576p, sin pasar por un lienzo mayor (ahorra CPU).
             const directo720 = !video.logo && !video.permiteBanner;
 
             // Logo: tamaño desde LOGO_TAMANO; posición fija (LOGO_X, LOGO_Y)
@@ -1231,7 +1236,7 @@ async function motorCanalC() {
             // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
             // Se conserva únicamente el logo del canal y la programación.
 
-            filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+            filterComplex += `[${etiqueta}]format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
 
             ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
             ffmpegArgs.push(
@@ -1242,7 +1247,7 @@ async function motorCanalC() {
                 '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
                 '-max_muxing_queue_size', '1024',
                 '-muxdelay', '0', '-flush_packets', '1',
-                '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
+                '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316&buffer_size=1048576'
             );
 
             await new Promise((resolve) => {
