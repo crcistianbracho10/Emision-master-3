@@ -59,12 +59,6 @@ const LOGO_Y = 75;  // fijo: distancia al borde de arriba
 const HIMNO_VENTANA_MIN = 10;
 const UA_NAVEGADOR = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const DIR_OVERRIDES = '/tmp/overrides';
-const FONT_FILE = [
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-    '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',
-    '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf'
-].find(p => fs.existsSync(p)) || null;
-
 const HIMNO_OFICIAL_URL = "https://files.catbox.moe/zvee4n.mp4";
 
 if (!fs.existsSync(DIR_OVERRIDES)) {
@@ -174,63 +168,6 @@ function guardarEstadoPersistente() {
 
 cargarEstadoPersistente();
 
-// ---------------------------------------------------------------
-// Imágenes del evento (banner y personaje)
-// ---------------------------------------------------------------
-let imagenesEvento = {
-    banner: { url: "", ruta: null },
-    personaje: { url: "", ruta: null }
-};
-
-function detectarExtension(buf) {
-    if (buf.length < 12) return null;
-    if (buf[0] === 0x89 && buf[1] === 0x50) return 'png';
-    if (buf[0] === 0xFF && buf[1] === 0xD8) return 'jpg';
-    if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') return 'webp';
-    if (buf.slice(0, 3).toString() === 'GIF') return 'gif';
-    return null;
-}
-
-// Descarga una imagen. Si el enlace es una página HTML (ej. ibb.co/xxxx) busca la imagen real (og:image).
-async function descargarImagen(url, nombreBase) {
-    try {
-        let objetivo = url;
-        for (let intento = 0; intento < 2; intento++) {
-            const r = await axios.get(objetivo, { responseType: 'arraybuffer', timeout: 15000, headers: { 'User-Agent': 'Mozilla/5.0' } });
-            const buf = Buffer.from(r.data);
-            const ext = detectarExtension(buf);
-            if (ext) {
-                const ruta = `/tmp/${nombreBase}.${ext}`;
-                fs.writeFileSync(ruta, buf);
-                return ruta;
-            }
-            const html = buf.toString('utf8');
-            const m = html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i) ||
-                      html.match(/content=["']([^"']+)["'][^>]*property=["']og:image["']/i);
-            if (!m) return null;
-            objetivo = m[1].replace(/&amp;/g, '&');
-        }
-    } catch (e) {}
-    return null;
-}
-
-async function actualizarImagenesEvento() {
-    const aj = datasetConfig.ajustes || AJUSTES_DEFECTO;
-
-    const claveBanner = `${aj.bannerUrl || ""}|${aj.bannerRespaldoUrl || ""}`;
-    if (imagenesEvento.banner.url !== claveBanner || (!imagenesEvento.banner.ruta && claveBanner !== "|")) {
-        let ruta = aj.bannerUrl ? await descargarImagen(aj.bannerUrl, 'evento_banner') : null;
-        if (!ruta && aj.bannerRespaldoUrl) ruta = await descargarImagen(aj.bannerRespaldoUrl, 'evento_banner');
-        imagenesEvento.banner = { url: claveBanner, ruta };
-    }
-
-    const clavePj = aj.personajeUrl || "";
-    if (imagenesEvento.personaje.url !== clavePj || (!imagenesEvento.personaje.ruta && clavePj !== "")) {
-        const ruta = clavePj ? await descargarImagen(clavePj, 'evento_personaje') : null;
-        imagenesEvento.personaje = { url: clavePj, ruta };
-    }
-}
-
 function escribirArchivoAtomico(ruta, texto) {
     try {
         fs.writeFileSync(ruta + '.tmp', texto);
@@ -238,9 +175,7 @@ function escribirArchivoAtomico(ruta, texto) {
     } catch (e) {}
 }
 function escribirCuenta(texto) { escribirArchivoAtomico(ARCHIVO_CUENTA, texto); }
-function escribirCintillo(texto) { escribirArchivoAtomico(ARCHIVO_CINTILLO, (texto && String(texto).trim()) ? String(texto) : ' '); }
 escribirCuenta(' ');
-escribirCintillo(' ');
 
 function obtenerTiempoVenezuela() {
     const options = {
@@ -378,7 +313,6 @@ function aplicarConfig(clave, valor) {
         if (Array.isArray(valor)) datasetConfig[clave] = valor;
     } else if (typeof valor === 'object' && !Array.isArray(valor)) {
         datasetConfig[clave] = Object.assign({}, AJUSTES_DEFECTO, valor);
-        if (clave === 'ajustes') escribirCintillo(datasetConfig.ajustes.cintilloTexto);
     }
 }
 
@@ -468,7 +402,7 @@ async function sincronizarDataset() {
         }
 
         if (playlistGistRemota) datasetConfig.playlistGist = playlistGistRemota;
-        await actualizarImagenesEvento();
+        // Las imágenes de banner/personaje ya no se descargan: se mantiene la programación de eventos.
 
         const disponibles = remotos.filter(([, datos]) => datos !== null).length;
         const firma = JSON.stringify(datasetConfig.programacion || []);
@@ -800,7 +734,7 @@ function verificarEstadoEvento() {
     return null;
 }
 
-// Cada segundo actualiza el archivo que ffmpeg lee para dibujar la cuenta regresiva
+// Actualiza el estado de eventos para el panel de control
 setInterval(() => {
     const est = verificarEstadoEvento();
     if (est && est.tipo === 'proximo') {
@@ -1241,15 +1175,6 @@ async function motorCanalC() {
 
             // Avisos de continuidad: el reloj empieza en el primer video del programa,
             // se conserva al cambiar de episodio/video y se reinicia al entrar otro programa.
-            let segundosDesdeInicioPrograma = null;
-            if (itemActual.tipo === 'programa_secuencia' && video.permiteBanner && itemActual.claveSlot) {
-                if (estadoAvisosPrograma.clave !== itemActual.claveSlot) {
-                    estadoAvisosPrograma = { clave: itemActual.claveSlot, segundosAcumulados: 0 };
-                    console.log(`📺 [AVISOS] Contador iniciado para "${estadoActualTransmision.programaActual}". Avisos una sola vez al minuto 3.`);
-                }
-                segundosDesdeInicioPrograma = Math.max(0, estadoAvisosPrograma.segundosAcumulados);
-            }
-
             // Posición horizontal del logo (LOGO_X fijo)
             let xPos = video.logoDer ? `main_w-overlay_w-${LOGO_X}` : String(LOGO_X);
             const urlFinal = corregirUrl(video.url);
@@ -1257,7 +1182,7 @@ async function motorCanalC() {
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
             const modoC = (datasetConfig.ajustes || AJUSTES_DEFECTO).modoCodificacion || 'equilibrado';
             const scaleFlags = modoC === 'calidad' ? 'lanczos' : (modoC === 'ligero' ? 'fast_bilinear' : 'bilinear');
-            // La composición (logo, banner, barra) se hace en 1080p y al final se reduce SIEMPRE a 720p
+            // La composición se realiza directamente a 720p para reducir consumo de CPU.
             const sel = PERFIL;
             const kbpsV = BITRATE_VIDEO || sel.kbps;
             const bitrateV = `${kbpsV}k`;
@@ -1293,81 +1218,18 @@ async function motorCanalC() {
             const directo720 = !video.logo && !video.permiteBanner;
 
             // Logo: tamaño desde LOGO_TAMANO; posición fija (LOGO_X, LOGO_Y)
+            const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
+            const logoX720 = Math.round(LOGO_X * sel.w / 1920);
+            const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
             let filterComplex = video.logo ?
-                `[0:v]fps=${FPS_SALIDA},scale=1920:1080:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${LOGO_TAMANO}:${LOGO_TAMANO}:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${xPos}:${LOGO_Y}[v1];` :
-                (directo720
-                    ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`
-                    : `[0:v]fps=${FPS_SALIDA},scale=1920:1080:flags=${scaleFlags},setsar=1[v1];`);
+                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];` :
+                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
 
             let etiqueta = 'v1';
 
-            // Barra de noticias (azul, abajo): sube deslizando y el texto corre de derecha a izquierda.
-            // Va DEBAJO del banner del evento (el banner queda encima y no se mueve).
-            const ajN = datasetConfig.ajustes || AJUSTES_DEFECTO;
-            if (video.permiteBanner && ajN.cintilloActivo && String(ajN.cintilloTexto || '').trim() !== '') {
-                const velN = Math.max(40, numAjuste(ajN.cintilloVelocidad, 140));
-                const colorN = /^[0-9a-fA-F]{6}$/.test(String(ajN.cintilloColor || '')) ? ajN.cintilloColor : '0a50c8';
-                const fuenteN = FONT_FILE ? `fontfile=${FONT_FILE}:` : '';
-                filterComplex += `color=c=0x${colorN}:s=1920x70:r=${FPS_SALIDA}[barra];` +
-                                 `[${etiqueta}][barra]overlay=x=0:y='main_h-overlay_h*clip(t-1,0,1)':shortest=1[vn];` +
-                                 `[vn]drawtext=${fuenteN}textfile=${ARCHIVO_CINTILLO}:reload=1:expansion=none:enable='gte(t,2)':x='w-mod((t-2)*${velN},w+tw)':y=main_h-56:fontsize=38:fontcolor=white[vk];`;
-                etiqueta = 'vk';
-            }
-
-            // Cuenta regresiva del evento: solo en programación (episodios, retransmisiones y gist),
-            // nunca en publicidad, intros ni clasificación.
-            const estEv = video.permiteBanner ? verificarEstadoEvento() : null;
-            if (estEv && estEv.tipo === 'proximo') {
-                const aj = datasetConfig.ajustes || AJUSTES_DEFECTO;
-                const S = Math.max(0, numAjuste(aj.segundosAparecer, 10));       // segundos tras iniciar el video
-                const p = `clip(t-${S},0,1)`;                                    // Permanece fijo tras aparecer (no se oculta)
-                const desliza = (x0) => `'${x0}-900*(1-${p})'`;                  // animación de entrada desde la izquierda
-
-                const rutaBanner = imagenesEvento.banner.ruta && fs.existsSync(imagenesEvento.banner.ruta) ? imagenesEvento.banner.ruta : null;
-                const rutaPj = imagenesEvento.personaje.ruta && fs.existsSync(imagenesEvento.personaje.ruta) ? imagenesEvento.personaje.ruta : null;
-                
-                const xCard = rutaPj ? 330 : 50;
-                let idx = 2;
-
-                if (rutaBanner) {
-                    ffmpegArgs.push('-i', rutaBanner);
-                    // Banner más ancho (600) y bajado en Y
-                    filterComplex += `[${idx}:v]scale=600:-2[bnr];[${etiqueta}][bnr]overlay=x=${desliza(xCard)}:y=main_h-overlay_h-20[vb];`;
-                    etiqueta = 'vb';
-                    idx++;
-                }
-                if (rutaPj) {
-                    ffmpegArgs.push('-i', rutaPj);
-                    filterComplex += `[${idx}:v]scale=-2:360[pj];[${etiqueta}][pj]overlay=x=${desliza(30)}:y=main_h-overlay_h-50[vp];`;
-                    etiqueta = 'vp';
-                    idx++;
-                }
-                const fuente = FONT_FILE ? `fontfile=${FONT_FILE}:` : '';
-                // Texto de la cuenta regresiva movido un poco más hacia la derecha (xCard + 50)
-                filterComplex += `[${etiqueta}]drawtext=${fuente}textfile=${ARCHIVO_CUENTA}:reload=1:expansion=none:x=${desliza(xCard + 50)}:y=main_h-175:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.0:boxborderw=19[vt];`;
-                etiqueta = 'vt';
-            }
-
-            // Continuidad: etiqueta arriba y nombre del programa debajo, alineados a la derecha.
-            // En cada aviso el bloque sale completamente por la izquierda y vuelve a entrar.
-            if (segundosDesdeInicioPrograma !== null) {
-                const fuenteAviso = FONT_FILE ? `fontfile=${FONT_FILE}:` : '';
-                const nombreActual = String(estadoActualTransmision.programaActual || 'Canal C').replace(/[\r\n]+/g, ' ').trim();
-                const nombreSiguiente = String(estadoActualTransmision.aContinuacion || 'Próximamente').replace(/[\r\n]+/g, ' ').trim();
-                const crearAviso = (inicio, etiquetaTexto, nombre, prefijo) => {
-                    const fin = inicio + 5;
-                    const archivoEtiqueta = `/tmp/aviso_${prefijo}_etiqueta.txt`;
-                    const archivoNombre = `/tmp/aviso_${prefijo}_nombre.txt`;
-                    fs.writeFileSync(archivoEtiqueta, etiquetaTexto, 'utf8');
-                    fs.writeFileSync(archivoNombre, nombre, 'utf8');
-                    const mover = `if(lt(t-${inicio},2.5),w-tw-35-((t-${inicio})/2.5)*(w+tw+40),-tw-40+((t-${inicio}-2.5)/2.5)*(w+tw+5))`;
-                    filterComplex += `[${etiqueta}]drawtext=${fuenteAviso}textfile=${archivoEtiqueta}:expansion=none:enable='between(t,${inicio.toFixed(3)},${fin.toFixed(3)})':x='${mover}':y=28:fontsize=25:fontcolor=white:box=1:boxcolor=black@0.78:boxborderw=9[v${prefijo}a];`;
-                    filterComplex += `[v${prefijo}a]drawtext=${fuenteAviso}textfile=${archivoNombre}:expansion=none:enable='between(t,${inicio.toFixed(3)},${fin.toFixed(3)})':x='${mover}':y=63:fontsize=34:fontcolor=white:borderw=1:bordercolor=black@0.8:box=1:boxcolor=black@0.78:boxborderw=10[v${prefijo}b];`;
-                    etiqueta = `v${prefijo}b`;
-                };
-                if (segundosDesdeInicioPrograma < 185) crearAviso(Math.max(0, 180 - segundosDesdeInicioPrograma), 'ESTÁS VIENDO', nombreActual, 'actual');
-                if (segundosDesdeInicioPrograma < 190) crearAviso(Math.max(0, 185 - segundosDesdeInicioPrograma), 'A CONTINUACIÓN', nombreSiguiente, 'siguiente');
-            }
+            // Se eliminan los elementos gráficos secundarios:
+            // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
+            // Se conserva únicamente el logo del canal y la programación.
 
             filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
 
@@ -1489,10 +1351,6 @@ async function motorCanalC() {
                     if (procesoActual === ffmpegProc) procesoActual = null;
                     // Si se reinicia el video a mano, no cuenta como terminado (no avanza el episodio)
                     // Si se reinició a mano o se cortó por horario, el episodio no cuenta como emitido
-                    if (itemActual.tipo === 'programa_secuencia' && video.permiteBanner &&
-                        estadoAvisosPrograma.clave === itemActual.claveSlot && tiempoActual > 0) {
-                        estadoAvisosPrograma.segundosAcumulados += tiempoActual;
-                    }
                     if (!reinicioSolicitado && !cortePorHorario && typeof video.alTerminar === 'function') video.alTerminar();
                     resolve();
                 });
