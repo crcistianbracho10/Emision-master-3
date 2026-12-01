@@ -1221,17 +1221,14 @@ async function motorCanalC() {
             const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
             const logoX720 = Math.round(LOGO_X * sel.w / 1920);
             const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
+            // Cadena optimizada: escala del fondo una vez, incrusta el logo y
+            // convierte a yuv420p sin repetir la escala final del mismo tamaño.
             let filterComplex = video.logo ?
-                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];` :
-                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
+                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720},format=yuv420p[v];` :
+                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1,format=yuv420p[v];`;
 
-            let etiqueta = 'v1';
-
-            // Se eliminan los elementos gráficos secundarios:
-            // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
-            // Se conserva únicamente el logo del canal y la programación.
-
-            filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+            // Audio: conservar sincronización y formato de salida.
+            filterComplex += `[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
 
             ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
             ffmpegArgs.push(
