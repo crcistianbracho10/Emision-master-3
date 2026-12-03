@@ -24,7 +24,22 @@ const DATASET_BRANCH = process.env.DATASET_BRANCH || "main";
 const HF_TOKEN = process.env.HF_TOKEN || "";
 // Salida RTMP (opcional): URL completa de ingesta, con la clave y los tokens. NUNCA va en el código (la imagen es pública),
 // solo en las variables de entorno. Ejemplo: rtmp://live.opencaster.com/opencaster/NOMBRE?psk=...&tk=...
-const RTMP_URL = (process.env.RTMP_URL || "").trim();
+const RTMP_URL_BASE = (process.env.RTMP_URL || "").trim();
+// Environment: RTMP_PORT=1935 (o 1936, etc.).
+// Si se define, reemplaza el puerto incluido en RTMP_URL; el servidor de destino debe admitirlo.
+const RTMP_PORT = Math.min(65535, Math.max(1, parseInt(process.env.RTMP_PORT, 10) || 1935));
+function construirRtmpUrl() {
+    if (!RTMP_URL_BASE) return '';
+    try {
+        const u = new URL(RTMP_URL_BASE);
+        u.port = String(RTMP_PORT);
+        return u.toString();
+    } catch (e) {
+        console.log('⚠️ [RTMP] RTMP_URL no es válida. Usa una URL completa, por ejemplo rtmp://servidor:1935/app/clave.');
+        return '';
+    }
+}
+const RTMP_URL = construirRtmpUrl();
 // El canal sale SOLO por RTMP (ya no se crean archivos HLS). El codificador manda la señal al puerto local 9999 y de ahí la toma el proceso RTMP.
 const RTMP_PUENTE_PUERTO = 9999;
 
@@ -442,7 +457,7 @@ function iniciarRTMP() {
     }
     let hostRtmp = '';
     try { hostRtmp = new URL(RTMP_URL).host; } catch (e) { hostRtmp = '(RTMP_URL no es una URL válida)'; }
-    console.log(`📡 [RTMP] Conectando salida RTMP a ${hostRtmp} ...`);
+    console.log(`📡 [RTMP] Conectando salida RTMP a ${hostRtmp} (puerto ${RTMP_PORT}) ...`);
     const proc = spawn('ffmpeg', [
         '-fflags', '+nobuffer+genpts',
         '-probesize', '500000',
@@ -846,11 +861,31 @@ function obtenerElementoActualEnEmision() {
                 estadoActualTransmision.tituloActual = `Retransmisión: ${vivoItem.nombre}`;
                 estadoActualTransmision.programaActual = vivoItem.nombre;
                 estadoActualTransmision.aContinuacion = "Programación Regular";
+                // Cada retransmisión en vivo lleva su propia apertura:
+                // intro(s) + bloque publicitario completo + clasificación + señal retransmitida.
+                const secuenciaVivo = [];
+                const introVivo1 = datasetConfig.intros.length > 0 ? corregirUrl(datasetConfig.intros[0].video || datasetConfig.intros[0].url) : '';
+                const introVivo2 = datasetConfig.intros.length > 1 ? corregirUrl(datasetConfig.intros[1].video || datasetConfig.intros[1].url) : introVivo1;
+                const anunciosVivo = getTodaPublicidad();
+                const clasificacionVivo = getVideoClasificacionPorHora(horaStr);
+                if (introVivo1) secuenciaVivo.push({ url: introVivo1, logo: false, desc: `Intro: ${vivoItem.nombre}` });
+                anunciosVivo.forEach((u, n) => secuenciaVivo.push({
+                    url: u, logo: false, desc: `Espacio Publicitario - ${vivoItem.nombre} (${n + 1}/${anunciosVivo.length})`
+                }));
+                if (introVivo2) secuenciaVivo.push({ url: introVivo2, logo: false, desc: `Intro de salida: ${vivoItem.nombre}` });
+                if (clasificacionVivo) secuenciaVivo.push({ url: clasificacionVivo, logo: false, desc: `Clasificación: ${vivoItem.nombre}` });
+                secuenciaVivo.push({
+                    url: corregirUrl(vivoItem.url),
+                    logo: !vivoItem.sinLogo,
+                    logoDer: vivoItem.logoPosicion === 'derecha',
+                    permiteBanner: true,
+                    desc: `Retransmisión en Vivo: ${vivoItem.nombre}`
+                });
                 return {
                     tipo: 'vivo',
                     horaFinBloque: vivoItem.fin,
                     corteEstricto: true,
-                    secuencia: [{ url: corregirUrl(vivoItem.url), logo: !vivoItem.sinLogo, logoDer: vivoItem.logoPosicion === 'derecha', permiteBanner: true, desc: `Retransmisión en Vivo: ${vivoItem.nombre}` }]
+                    secuencia: secuenciaVivo
                 };
             }
         }
