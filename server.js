@@ -22,17 +22,24 @@ const port = process.env.PORT || 8080; // blitz.cloud lee el puerto declarado en
 const DATASET_REPO_ID = process.env.DATASET_REPO_ID || "cristianbracho904/programacion-tv";
 const DATASET_BRANCH = process.env.DATASET_BRANCH || "main";
 const HF_TOKEN = process.env.HF_TOKEN || "";
-// Salida RTMP (opcional): URL completa de ingesta, con la clave y los tokens. NUNCA va en el código (la imagen es pública),
-// solo en las variables de entorno. Ejemplo: rtmp://live.opencaster.com/opencaster/NOMBRE?psk=...&tk=...
+// Salida RTMP/RTMPS (opcional): URL completa de ingesta, con clave y tokens.
+// Configura RTMP_URL en Environment y elige RTMP_PROTOCOL=rtmp o RTMP_PROTOCOL=rtmps.
+// El proveedor debe admitir el protocolo elegido; cambiar el esquema no habilita RTMPS en un servidor que no lo ofrece.
 const RTMP_URL_BASE = (process.env.RTMP_URL || "").trim();
-// Environment: RTMP_PORT=1935 (o 1936, etc.).
-// Si se define, reemplaza el puerto incluido en RTMP_URL; el servidor de destino debe admitirlo.
-const RTMP_PORT = Math.min(65535, Math.max(1, parseInt(process.env.RTMP_PORT, 10) || 1935));
+const RTMP_PROTOCOL = String(process.env.RTMP_PROTOCOL || 'rtmp').trim().toLowerCase();
 function construirRtmpUrl() {
     if (!RTMP_URL_BASE) return '';
+    if (RTMP_PROTOCOL !== 'rtmp' && RTMP_PROTOCOL !== 'rtmps') {
+        console.log('⚠️ [RTMP] RTMP_PROTOCOL inválido. Usa rtmp o rtmps.');
+        return '';
+    }
     try {
         const u = new URL(RTMP_URL_BASE);
-        u.port = String(RTMP_PORT);
+        if (u.protocol !== 'rtmp:' && u.protocol !== 'rtmps:') {
+            console.log('⚠️ [RTMP] RTMP_URL debe comenzar con rtmp:// o rtmps://.');
+            return '';
+        }
+        u.protocol = RTMP_PROTOCOL + ':';
         return u.toString();
     } catch (e) {
         console.log('⚠️ [RTMP] RTMP_URL no es válida. Usa una URL completa, por ejemplo rtmp://servidor:1935/app/clave.');
@@ -457,7 +464,7 @@ function iniciarRTMP() {
     }
     let hostRtmp = '';
     try { hostRtmp = new URL(RTMP_URL).host; } catch (e) { hostRtmp = '(RTMP_URL no es una URL válida)'; }
-    console.log(`📡 [RTMP] Conectando salida RTMP a ${hostRtmp} (puerto ${RTMP_PORT}) ...`);
+    console.log(`📡 [RTMP] Conectando salida ${RTMP_PROTOCOL.toUpperCase()} a ${hostRtmp} ...`);
     const proc = spawn('ffmpeg', [
         '-fflags', '+nobuffer+genpts',
         '-probesize', '500000',
