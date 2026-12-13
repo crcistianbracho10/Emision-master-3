@@ -1276,6 +1276,14 @@ async function motorCanalC() {
             const scaleFlags = modoC === 'calidad' ? 'lanczos' : (modoC === 'ligero' ? 'fast_bilinear' : 'bilinear');
             // La composición se realiza directamente a 648p para reducir consumo de CPU.
             const sel = PERFIL;
+
+            // Medidas del logo y su posición: los valores base están definidos sobre 1920x1080.
+            // Se escalan al ancho real de salida (1152 px en el perfil 648p).
+            const escalaLogo = sel.w / 1920;
+            const logoAncho = Math.round(LOGO_TAMANO * escalaLogo);
+            const logoX720 = Math.round(LOGO_X * escalaLogo);
+            const logoY720 = Math.round(LOGO_Y * escalaLogo);
+
             const kbpsV = BITRATE_VIDEO || sel.kbps;
             const bitrateV = `${kbpsV}k`;
             const maxrateV = `${Math.round(kbpsV * 1.5)}k`; // permite ráfagas: sale más rápido cuando hace falta
