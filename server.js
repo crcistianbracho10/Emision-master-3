@@ -773,6 +773,56 @@ setInterval(() => {
 // Helpers de publicidad, "a continuación" y cierre seguro
 // ---------------------------------------------------------------
 
+// COPY selectivo SOLO para publicidad. Se valida antes que el archivo ya coincida
+// con la señal del canal; si no coincide o ffprobe falla, se usa la codificación normal.
+async function publicidadCompatibleCopy(url) {
+    return new Promise((resolve) => {
+        let terminado = false;
+        const cerrar = (valor) => {
+            if (terminado) return;
+            terminado = true;
+            clearTimeout(limite);
+            resolve(valor);
+        };
+        const proc = spawn('ffprobe', [
+            '-v', 'error', '-show_entries',
+            'stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels',
+            '-of', 'json', url
+        ]);
+        let salida = '';
+        proc.stdout.on('data', d => { salida += d.toString(); });
+        proc.on('error', () => cerrar(false));
+        proc.on('close', code => {
+            if (code !== 0) return cerrar(false);
+            try {
+                const datos = JSON.parse(salida);
+                const v = (datos.streams || []).find(x => x.codec_type === 'video');
+                const a = (datos.streams || []).find(x => x.codec_type === 'audio');
+                if (!v || !a) return cerrar(false);
+                const fpsNum = (r) => {
+                    if (!r || r === '0/0') return 0;
+                    const p = r.split('/').map(Number);
+                    return p[1] ? p[0] / p[1] : 0;
+                };
+                const fps = fpsNum(v.avg_frame_rate) || fpsNum(v.r_frame_rate);
+                const compatible =
+                    v.codec_name === 'h264' &&
+                    Number(v.width) === PERFIL.w &&
+                    Number(v.height) === PERFIL.h &&
+                    Math.abs(fps - FPS_SALIDA) < 0.15 &&
+                    a.codec_name === 'aac' &&
+                    Number(a.sample_rate) === 44100 &&
+                    Number(a.channels) === 2;
+                cerrar(compatible);
+            } catch (e) { cerrar(false); }
+        });
+        const limite = setTimeout(() => {
+            try { proc.kill('SIGKILL'); } catch (e) {}
+            cerrar(false);
+        }, 12000);
+    });
+}
+
 // Devuelve TODAS las URLs de publicidad.txt (no solo la primera)
 function getTodaPublicidad() {
     return (datasetConfig.publicidad || [])
@@ -877,7 +927,7 @@ function obtenerElementoActualEnEmision() {
                 const clasificacionVivo = getVideoClasificacionPorHora(horaStr);
                 if (introVivo1) secuenciaVivo.push({ url: introVivo1, logo: false, desc: `Intro: ${vivoItem.nombre}` });
                 anunciosVivo.forEach((u, n) => secuenciaVivo.push({
-                    url: u, logo: false, desc: `Espacio Publicitario - ${vivoItem.nombre} (${n + 1}/${anunciosVivo.length})`
+                    url: u, logo: false, soloCopy: true, desc: `Espacio Publicitario - ${vivoItem.nombre} (${n + 1}/${anunciosVivo.length})`
                 }));
                 if (introVivo2) secuenciaVivo.push({ url: introVivo2, logo: false, desc: `Intro de salida: ${vivoItem.nombre}` });
                 if (clasificacionVivo) secuenciaVivo.push({ url: clasificacionVivo, logo: false, desc: `Clasificación: ${vivoItem.nombre}` });
@@ -912,7 +962,7 @@ function obtenerElementoActualEnEmision() {
         if (ultimoEventoPublicidad !== idEvento) {
             const anuncios = getTodaPublicidad();
             anuncios.forEach((u, n) => {
-                secuenciaEvento.push({ url: u, logo: false, desc: `Publicidad antes del evento (${n + 1}/${anuncios.length})` });
+                secuenciaEvento.push({ url: u, logo: false, soloCopy: true, desc: `Publicidad antes del evento (${n + 1}/${anuncios.length})` });
             });
             ultimoEventoPublicidad = idEvento;
         }
@@ -965,7 +1015,7 @@ function obtenerElementoActualEnEmision() {
             // Agrega TODOS los anuncios a la secuencia
             const agregarPublicidad = (arr, etiqueta) => {
                 anuncios.forEach((u, n) => {
-                    arr.push({ url: u, logo: false, desc: `${etiqueta} (${n + 1}/${anuncios.length})` });
+                    arr.push({ url: u, logo: false, soloCopy: true, desc: `${etiqueta} (${n + 1}/${anuncios.length})` });
                 });
             };
 
@@ -1255,37 +1305,43 @@ async function motorCanalC() {
                     : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba'])
             ];
 
-            // Videos sin logo y sin banner (intros, publicidad, clasificación, "a continuación"):
-            // se escalan directo a 648p, sin pasar por el lienzo de 1080p (ahorra CPU).
-            const directo720 = !video.logo && !video.permiteBanner;
+            // COPY se intenta exclusivamente en publicidad y solo si ya viene exactamente
+            // en H.264/AAC, 1152x648, FPS de salida y audio 44.1 kHz estéreo.
+            // Si no cumple, se conserva la codificación habitual para no romper el directo.
+            const usarCopyPublicidad = Boolean(video.soloCopy) && await publicidadCompatibleCopy(urlFinal);
 
-            // Logo: tamaño desde LOGO_TAMANO; posición fija (LOGO_X, LOGO_Y)
-            const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
-            const logoX720 = Math.round(LOGO_X * sel.w / 1920);
-            const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
-            let filterComplex = video.logo ?
-                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];` :
-                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
+            if (usarCopyPublicidad) {
+                console.log('⚡ [PUBLICIDAD] COPY activado: el anuncio ya coincide con el formato de Canal C; no se recodifica.');
+                ffmpegArgs.push(
+                    '-map', '0:v:0', '-map', '0:a:0',
+                    '-c:v', 'copy', '-c:a', 'copy',
+                    '-mpegts_flags', '+resend_headers',
+                    '-muxdelay', '0', '-flush_packets', '1',
+                    '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
+                );
+            } else {
+                if (video.soloCopy) {
+                    console.log('ℹ️ [PUBLICIDAD] El anuncio no coincide con H.264/AAC, 648p, FPS y audio del canal. Se usará codificación normal para mantener la señal estable.');
+                }
 
-            let etiqueta = 'v1';
+                // Se mantiene el procesamiento original para programas, retransmisiones,
+                // eventos, intros, clasificación y anuncios incompatibles.
+                const filterComplex = video.logo ?
+                    `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];[v1]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]` :
+                    `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1,scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
 
-            // Se eliminan los elementos gráficos secundarios:
-            // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
-            // Se conserva únicamente el logo del canal y la programación.
-
-            filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-
-            ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
-            ffmpegArgs.push(
-                '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
-                ...(HILOS ? ['-threads', HILOS] : []),
-                '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
-                '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
-                '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
-                '-max_muxing_queue_size', '1024',
-                '-muxdelay', '0', '-flush_packets', '1',
-                '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
-            );
+                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
+                ffmpegArgs.push(
+                    '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
+                    ...(HILOS ? ['-threads', HILOS] : []),
+                    '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
+                    '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
+                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
+                    '-max_muxing_queue_size', '1024',
+                    '-muxdelay', '0', '-flush_packets', '1',
+                    '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
+                );
+            }
 
             await new Promise((resolve) => {
                 const ffmpegProc = spawn('ffmpeg', ffmpegArgs);
