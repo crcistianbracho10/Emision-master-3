@@ -466,13 +466,22 @@ function iniciarRTMP() {
     try { hostRtmp = new URL(RTMP_URL).host; } catch (e) { hostRtmp = '(RTMP_URL no es una URL válida)'; }
     console.log(`📡 [RTMP] Conectando salida ${RTMP_PROTOCOL.toUpperCase()} a ${hostRtmp} ...`);
     const proc = spawn('ffmpeg', [
-        '-fflags', '+nobuffer+genpts',
-        '-probesize', '500000',
-        '-analyzeduration', '500000',
+        // Se conservan los paquetes de video, pero el audio se normaliza a AAC
+        // para que intros, anuncios y programas entreguen el mismo formato al RTMP.
+        '-fflags', '+genpts+discardcorrupt',
+        '-probesize', '1000000',
+        '-analyzeduration', '1000000',
         '-i', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?buffer_size=8000000&fifo_size=500000&overrun_nonfatal=1`,
+        '-map', '0:v:0',
+        '-map', '0:a:0?',
         '-c:v', 'copy',
-        '-c:a', 'copy',
-        '-bsf:a', 'aac_adtstoasc',
+        '-c:a', 'aac',
+        '-b:a', '128k',
+        '-ar', '44100',
+        '-ac', '2',
+        '-af', 'aresample=async=1000:first_pts=0',
+        '-max_interleave_delta', '0',
+        '-avoid_negative_ts', 'make_zero',
         '-flush_packets', '1',
         '-f', 'flv',
         RTMP_URL
@@ -1293,6 +1302,7 @@ async function motorCanalC() {
                     '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
                     '-max_muxing_queue_size', '1024',
                     '-muxdelay', '0', '-flush_packets', '1',
+                    '-mpegts_flags', '+resend_headers+initial_discontinuity',
                     '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
                 );
                 ffmpegArgsParaVideo = ffmpegArgs;
@@ -1316,6 +1326,7 @@ async function motorCanalC() {
                     '-c', 'copy',
                     '-max_muxing_queue_size', '1024',
                     '-muxdelay', '0', '-flush_packets', '1',
+                    '-mpegts_flags', '+resend_headers+initial_discontinuity',
                     '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
                 ];
             }
