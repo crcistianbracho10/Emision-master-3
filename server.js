@@ -69,7 +69,7 @@ const HILOS = process.env.FFMPEG_THREADS || String(Math.max(1, Math.round(nucleo
 const PERFIL = { nombre: '648p', w: 1152, h: 648, kbps: 2000, preset: 'ultrafast' };
 const BITRATE_VIDEO = Math.max(0, parseInt(process.env.BITRATE_VIDEO, 10) || 0); // kbps; 0 = el del perfil (2000)
 const BITRATE_AUDIO = Math.max(32, parseInt(process.env.BITRATE_AUDIO, 10) || 96); // kbps
-const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 24));
+const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 19));
 // Cada cuántos segundos hay un cuadro clave. Menos segundos = el reproductor arranca más rápido (sin irse tanto del vivo).
 const SEGUNDOS_CUADRO_CLAVE = 1.5;
 // Logo del canal: el tamaño se cambia con la variable de entorno LOGO_TAMANO (en píxeles).
@@ -1351,27 +1351,29 @@ async function motorCanalC() {
                 if (coverPath) { argsMusica.push('-loop', '1', '-framerate', String(FPS_SALIDA), '-i', coverPath); inputNumero = siguienteInput++; }
                 if (bannerMusicaActivo) { argsMusica.push('-stream_loop', '-1', '-i', BANNER_MUSIC_PATH); inputBanner = siguienteInput++; }
 
-                // La pista de video del archivo es la base. Escala y agrega bandas si hace falta,
+                // La pista de video del archivo es la base. Sin fades ni animaciones para reducir carga;
+                // conserva el logo original configurado y aplica chroma key al banner verde. Escala y agrega bandas si hace falta,
                 // manteniendo exactamente PERFIL.w x PERFIL.h (el formato/tamaño del canal).
                 let fc = `[0:v:0]scale=${PERFIL.w}:${PERFIL.h}:force_original_aspect_ratio=decrease,pad=${PERFIL.w}:${PERFIL.h}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${FPS_SALIDA},setsar=1,format=rgba[base];`;
                 let actual = 'base';
                 if (inputLogo >= 0) {
                     const wLogo = Math.max(40, Math.round(PERFIL.w * 0.12));
-                    fc += `[${inputLogo}:v]scale=${wLogo}:-1:force_original_aspect_ratio=decrease,format=rgba,fade=t=in:st=5:d=1:alpha=1[logoM];[${actual}][logoM]overlay=W-w-24:24:eof_action=repeat:enable='gte(t,5)'[vlogo];`;
+                    fc += `[${inputLogo}:v]scale=${wLogo}:-1:force_original_aspect_ratio=decrease,format=rgba[logoM];[${actual}][logoM]overlay=W-w-24:24:eof_action=repeat[vlogo];`;
                     actual = 'vlogo';
                 }
                 if (inputNumero >= 0) {
-                    fc += `[${inputNumero}:v]scale=220:-1:force_original_aspect_ratio=decrease,format=rgba,fade=t=in:st=15:d=1:alpha=1[numM];[${actual}][numM]overlay=W-w-30:H-h-30:eof_action=repeat:enable='gte(t,15)'[vnum];`;
+                    const anchoNumero = String(video.numero).trim() === '10' ? 180 : 220;
+                    fc += `[${inputNumero}:v]scale=${anchoNumero}:-1:force_original_aspect_ratio=decrease,format=rgba[numM];[${actual}][numM]overlay=W-w-30:H-h-30:eof_action=repeat:enable='gte(t,15)'[vnum];`;
                     actual = 'vnum';
                 }
                 if (inputBanner >= 0) {
                     const bannerW = Math.round(PERFIL.w * 0.42);
-                    fc += `[${inputBanner}:v]scale=${bannerW}:-1:force_original_aspect_ratio=decrease,chromakey=0x00FF00:0.22:0.10,format=rgba[bannerM];[${actual}][bannerM]overlay=W-w-24:H-h-24:eof_action=pass:enable='gte(t,15)'[vbanner];`;
+                    fc += `[${inputBanner}:v]scale=${bannerW}:-1:force_original_aspect_ratio=decrease,chromakey=0x00FF00:0.32:0.12,format=rgba[bannerM];[${actual}][bannerM]overlay=W-w-24:H-h-24:eof_action=pass:enable='between(t,15,30)'[vbanner];`;
                     actual = 'vbanner';
                 }
                 fc += `[${actual}]format=yuv420p[v];[0:a:0]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
                 argsMusica.push('-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-sn', '-dn', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-b:v', `${BITRATE_VIDEO || PERFIL.kbps}k`, '-maxrate', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*1.5)}k`, '-bufsize', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*3)}k`, '-r', String(FPS_SALIDA), '-g', String(Math.round(FPS_SALIDA*SEGUNDOS_CUADRO_CLAVE)), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2', ...(duracionMusica ? ['-t', String(duracionMusica)] : ['-shortest']), '-muxdelay', '0', '-flush_packets', '1', '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`);
-                console.log(`🎵 [MÚSICA] ${video.titulo}${video.artista ? ' — ' + video.artista : ''} | número ${video.numero || 'sin número'} | entrada ${esHls ? 'HLS M3U8' : 'video'} | salida ${PERFIL.w}x${PERFIL.h} | logo arriba-derecha 12%`);
+                console.log(`🎵 [MÚSICA] ${video.titulo}${video.artista ? ' — ' + video.artista : ''} | número ${video.numero || 'sin número'} | entrada ${esHls ? 'HLS M3U8' : 'video'} | salida ${PERFIL.w}x${PERFIL.h} | logo original arriba-derecha 12%, sin animaciones; número 10 reducido; chroma key verde`);
                 await new Promise(resolve => {
                     const procMusica = spawn('ffmpeg', argsMusica);
                     procesoActual = procMusica;
