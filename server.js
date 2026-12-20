@@ -69,7 +69,7 @@ const HILOS = process.env.FFMPEG_THREADS || String(Math.max(1, Math.round(nucleo
 const PERFIL = { nombre: '648p', w: 1152, h: 648, kbps: 2000, preset: 'ultrafast' };
 const BITRATE_VIDEO = Math.max(0, parseInt(process.env.BITRATE_VIDEO, 10) || 0); // kbps; 0 = el del perfil (2000)
 const BITRATE_AUDIO = Math.max(32, parseInt(process.env.BITRATE_AUDIO, 10) || 96); // kbps
-const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 19));
+const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 24));
 // Cada cuántos segundos hay un cuadro clave. Menos segundos = el reproductor arranca más rápido (sin irse tanto del vivo).
 const SEGUNDOS_CUADRO_CLAVE = 1.5;
 // Logo del canal: el tamaño se cambia con la variable de entorno LOGO_TAMANO (en píxeles).
@@ -81,7 +81,6 @@ const LOGO_Y = 75;  // fijo: distancia al borde de arriba
 const HIMNO_VENTANA_MIN = 10;
 const UA_NAVEGADOR = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const DIR_OVERRIDES = '/tmp/overrides';
-// La música se emite como un programa normal, sin banner musical adicional.
 const HIMNO_OFICIAL_URL = "https://files.catbox.moe/zvee4n.mp4";
 
 if (!fs.existsSync(DIR_OVERRIDES)) {
@@ -123,8 +122,6 @@ let datasetConfig = {
     secretosProsperidad: [],
     cartasTaron: [],
     playlistGist: [],
-    playlistMusica: [],
-    numerosMusica: [],
     ajustes: Object.assign({}, AJUSTES_DEFECTO)
 };
 
@@ -140,9 +137,7 @@ const CLAVES_PANEL = {
     inicioProg:          { archivo: 'next.txt', tipo: 'lista' }, // "A continuación": [{ "programa": "Nombre exacto", "video": "https://..." }]
     magazine:            { archivo: 'programas/magazine.txt', tipo: 'lista' },
     secretosProsperidad: { archivo: 'programas/secretos-de-prosperidad.txt', tipo: 'lista' },
-    cartasTaron:         { archivo: 'programas/cartas-taron.txt', tipo: 'lista' },
-    playlistMusica:     { archivo: 'playlist.txt', tipo: 'lista' },
-    numerosMusica:      { archivo: 'num.txt', tipo: 'lista' }
+    cartasTaron:         { archivo: 'programas/cartas-taron.txt', tipo: 'lista' }
 };
 
 let estadoActualTransmision = {
@@ -313,13 +308,7 @@ async function descargarArchivoDataset(nombreArchivo) {
             console.log(`⚠️ [HF] ${nombreArchivo}: HTTP ${response.status}${response.status === 401 || response.status === 403 ? ' — revisa HF_TOKEN y permisos de lectura' : ''}`);
             return null;
         }
-        let datos = response.data;
-        if (typeof datos === 'string') {
-            try { datos = JSON.parse(datos); } catch (e) {
-                if (nombreArchivo === 'playlist.txt' || nombreArchivo === 'num.txt') datos = datos.trim();
-                else throw e;
-            }
-        }
+        const datos = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
         diagnosticoDataset.archivos[nombreArchivo] = { ok: true, status: response.status, ms: Date.now() - inicio, elementos: Array.isArray(datos) ? datos.length : (datos && typeof datos === 'object' ? Object.keys(datos).length : 1) };
         return datos;
     } catch (e) {
@@ -344,10 +333,6 @@ function aplicarConfig(clave, valor) {
     if (!info || valor === null || valor === undefined) return;
     if (info.tipo === 'lista') {
         if (Array.isArray(valor)) datasetConfig[clave] = valor;
-        else if (clave === 'playlistMusica' && typeof valor === 'string') datasetConfig[clave] = valor.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map(url => ({ url }));
-        else if (clave === 'playlistMusica' && valor && typeof valor === 'object') datasetConfig[clave] = valor;
-        else if (clave === 'numerosMusica' && typeof valor === 'string') datasetConfig[clave] = valor.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map((imagen, i) => ({ numero: String(i + 1), imagen }));
-        else if (clave === 'numerosMusica' && valor && typeof valor === 'object') datasetConfig[clave] = valor;
     } else if (typeof valor === 'object' && !Array.isArray(valor)) {
         datasetConfig[clave] = Object.assign({}, AJUSTES_DEFECTO, valor);
     }
@@ -389,68 +374,6 @@ async function guardarEnHuggingFace(archivo, datos) {
 }
 
 let sincronizacionDatasetEnCurso = false;
-// La playlist se recorre de abajo hacia arriba: último elemento primero.
-let indiceMusicaActual = -1;
-let cancionesDesdePublicidad = 0;
-const cacheImagenesMusica = new Map();
-
-function esProgramaMusical(prog) {
-    const tipo = String(prog && (prog.tipo || prog.tipoPrograma || '')).toLowerCase();
-    const archivo = String(prog && prog.archivo || '').toLowerCase();
-    return tipo === 'musica' || tipo === 'música' || prog.musica === true || /(^|\/)playlist\.txt$/.test(archivo);
-}
-
-function normalizarListaMusica(datos) {
-    if (Array.isArray(datos)) return datos;
-    if (datos && Array.isArray(datos.canciones)) return datos.canciones;
-    if (typeof datos === 'string') {
-        try { const j = JSON.parse(datos); return Array.isArray(j) ? j : (j.canciones || []); } catch (e) {
-            return datos.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map(url => ({ url }));
-        }
-    }
-    return [];
-}
-
-function buscarImagenNumero(numero) {
-    const lista = datasetConfig.numerosMusica;
-    const n = String(numero == null ? '' : numero).trim();
-    if (!n) return null;
-    if (Array.isArray(lista)) {
-        const item = lista.find(x => String(x.numero ?? x.num ?? x.id ?? '').trim() === n);
-        if (item) return item.imagen || item.png || item.url || item.archivo || `${n}.png`;
-    } else if (lista && typeof lista === 'object') {
-        return lista[n] || `${n}.png`;
-    }
-    return `${n}.png`;
-}
-
-function urlArchivoDataset(ruta) {
-    const limpio = String(ruta || '').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
-    return `https://huggingface.co/datasets/${DATASET_REPO_ID}/resolve/${DATASET_BRANCH}/${limpio}`;
-}
-
-async function descargarImagenMusica(origen, nombreFallback) {
-    if (!origen) return null;
-    let url = String(origen).trim();
-    if (!/^https?:\/\//i.test(url)) url = urlArchivoDataset(url);
-    const clave = url;
-    if (cacheImagenesMusica.has(clave)) return cacheImagenesMusica.get(clave);
-    try {
-        const headers = { ...(HF_TOKEN && url.includes('huggingface.co') ? { Authorization: `Bearer ${HF_TOKEN}` } : {}), 'User-Agent': UA_NAVEGADOR };
-        const r = await axios.get(url, { responseType: 'arraybuffer', timeout: 20000, maxRedirects: 5, headers });
-        const buf = Buffer.from(r.data);
-        if (buf.length < 16) throw new Error('imagen vacía');
-        const ext = (/\.([a-z0-9]{3,4})(?:[?#]|$)/i.exec(url) || [])[1] || 'png';
-        const destino = `/tmp/canalc_musica_${crypto.createHash('sha1').update(clave).digest('hex')}.${ext}`;
-        fs.writeFileSync(destino, buf);
-        cacheImagenesMusica.set(clave, destino);
-        return destino;
-    } catch (e) {
-        console.log(`⚠️ [MÚSICA] No se pudo descargar imagen ${nombreFallback || origen}: ${e.response ? 'HTTP ' + e.response.status : e.message}`);
-        return null;
-    }
-}
-
 
 async function sincronizarDataset() {
     if (sincronizacionDatasetEnCurso) {
@@ -1023,37 +946,6 @@ function obtenerElementoActualEnEmision() {
             let videoClasificacion = getVideoClasificacionPorHora(horaStr);
             const anuncios = getTodaPublicidad();
 
-            if (esProgramaMusical(prog)) {
-                const canciones = normalizarListaMusica(datasetConfig.playlistMusica);
-                if (!canciones.length) console.log('⚠️ [MÚSICA] playlist.txt no contiene canciones válidas.');
-                const secuenciaMusica = [];
-                const totalCanciones = canciones.length;
-                if (totalCanciones) {
-                    let tomadas = 0;
-                    while (tomadas < Math.min(2, totalCanciones)) {
-                        if (indiceMusicaActual < 0 || indiceMusicaActual >= totalCanciones) indiceMusicaActual = totalCanciones - 1;
-                        const indiceSeleccionado = indiceMusicaActual;
-                        const cancion = canciones[indiceMusicaActual--];
-                        const numero = cancion.numero ?? cancion.num ?? cancion.id ?? cancion.numero_cancion ?? String(indiceSeleccionado + 1);
-                        const audio = cancion.url || cancion.video || cancion.archivo || cancion.audio || cancion.mp3;
-                        if (audio) {
-                            const cover = buscarImagenNumero(numero) || cancion.imagen || cancion.png;
-                            secuenciaMusica.push({ musica: true, url: corregirUrl(audio), numero, imagenNumero: cover, titulo: cancion.titulo || cancion.title || `Canción ${numero || indiceMusicaActual}`, artista: cancion.artista || cancion.artist || '', desc: `${cancion.titulo || cancion.title || 'Música'}${cancion.artista ? ' - ' + cancion.artista : ''} (${indiceSeleccionado + 1}/${totalCanciones})`, logo: true });
-                            cancionesDesdePublicidad++;
-                            tomadas++;
-                            if (cancionesDesdePublicidad >= 2) {
-                                getTodaPublicidad().forEach((u, n) => secuenciaMusica.push({ url: u, logo: false, desc: `Publicidad musical (${n + 1})` }));
-                                cancionesDesdePublicidad = 0;
-                            }
-                        }
-                    }
-                }
-                estadoActualTransmision.tituloActual = prog.nombre;
-                estadoActualTransmision.programaActual = prog.nombre;
-                estadoActualTransmision.aContinuacion = siguienteProg;
-                return { tipo: 'programa_musica', forzado: esForzado, horaInicioBloque: prog.inicio, horaFinBloque: prog.fin, corteSuave: true, claveSlot: `${prog.nombre}|${prog.inicio}`, secuencia: secuenciaMusica };
-            }
-
             let listaPrograma = obtenerListaDePrograma(prog);
             const idProgramaLog = `${prog.nombre}|${prog.archivo || '(sin archivo)'}|${Array.isArray(listaPrograma) ? listaPrograma.length : 0}`;
             if (ultimoProgramaInformado !== idProgramaLog) {
@@ -1314,7 +1206,7 @@ async function motorCanalC() {
             }
 
             // Videos que fueron demasiado lentos para emitirse en tiempo real: se saltan durante 1 hora
-            if (!video.alTerminar && (itemActual.tipo === 'programa_secuencia' || itemActual.tipo === 'programa_musica' || itemActual.tipo === 'gist')) {
+            if (!video.alTerminar && (itemActual.tipo === 'programa_secuencia' || itemActual.tipo === 'gist')) {
                 const tLento = lentos.get(corregirUrl(video.url));
                 if (tLento && Date.now() - tLento < 3600000) {
                     console.log(`⏭️ [SEÑAL] Se omite "${video.desc}" (iba demasiado lento; revísalo en el panel).`);
@@ -1330,52 +1222,6 @@ async function motorCanalC() {
             // Posición horizontal del logo (LOGO_X fijo)
             let xPos = video.logoDer ? `main_w-overlay_w-${LOGO_X}` : String(LOGO_X);
             const urlFinal = corregirUrl(video.url);
-
-            // Música: el propio videoclip (MP4/MKV/MOV/WEBM/AVI/TS o HLS M3U8)
-            // es la imagen principal. Se normaliza al tamaño exacto del canal PERFIL.
-            // Todo sale por el mismo puente UDP 9999; no crea otro servidor ni RTMP.
-            if (video.musica) {
-                const duracionMusica = await obtenerDuracion(urlFinal);
-                const coverPath = await descargarImagenMusica(video.imagenNumero, `número ${video.numero}`);
-                const logoPathMusica = LOGO_PATH; // conserva el logo local existente; no consulta ni modifica logo_url
-                const logoActivo = !!logoPathMusica && fs.existsSync(logoPathMusica);
-                const FPS_MUSICA = Math.min(FPS_SALIDA, 15);
-                // Sin bannermusic.mp4: la música conserva la composición normal del canal.
-                const esHls = /\.m3u8(?:$|\?)/i.test(urlFinal);
-                const argsMusica = ['-hide_banner', '-loglevel', 'warning'];
-                if (esHls) argsMusica.push('-protocol_whitelist', 'file,http,https,tcp,tls,crypto,data', '-allowed_extensions', 'ALL');
-                argsMusica.push('-re', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-user_agent', UA_NAVEGADOR, '-i', urlFinal);
-                let inputLogo = -1, inputNumero = -1;
-                let siguienteInput = 1;
-                if (logoActivo) { argsMusica.push('-loop', '1', '-framerate', String(FPS_MUSICA), '-i', logoPathMusica); inputLogo = siguienteInput++; }
-                if (coverPath) { argsMusica.push('-loop', '1', '-framerate', String(FPS_MUSICA), '-i', coverPath); inputNumero = siguienteInput++; }
-
-                // La pista del videoclip es la base. Sin banners, chroma key, fades ni animaciones.
-                // Se mantiene 648p y se limita la música a 15 fps para reducir carga en el contenedor.
-                let fc = `[0:v:0]scale=${PERFIL.w}:${PERFIL.h}:force_original_aspect_ratio=decrease,pad=${PERFIL.w}:${PERFIL.h}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${FPS_MUSICA},setsar=1,format=rgba[base];`;
-                let actual = 'base';
-                if (inputLogo >= 0) {
-                    const wLogo = Math.max(40, Math.round(PERFIL.w * 0.12));
-                    fc += `[${inputLogo}:v]scale=${wLogo}:-1:force_original_aspect_ratio=decrease,format=rgba[logoM];[${actual}][logoM]overlay=24:24:eof_action=repeat[vlogo];`;
-                    actual = 'vlogo';
-                }
-                if (inputNumero >= 0) {
-                    const anchoNumero = String(video.numero).trim() === '10' ? 145 : 190;
-                    fc += `[${inputNumero}:v]scale=${anchoNumero}:-1:force_original_aspect_ratio=decrease,format=rgba[numM];[${actual}][numM]overlay=W-w-30:H-h-30:eof_action=repeat:enable='gte(t,15)'[vnum];`;
-                    actual = 'vnum';
-                }
-                fc += `[${actual}]format=yuv420p[v];[0:a:0]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-                argsMusica.push('-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-sn', '-dn', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-b:v', `${BITRATE_VIDEO || PERFIL.kbps}k`, '-maxrate', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*1.5)}k`, '-bufsize', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*3)}k`, '-r', String(FPS_MUSICA), '-g', String(Math.round(FPS_MUSICA*SEGUNDOS_CUADRO_CLAVE)), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2', ...(duracionMusica ? ['-t', String(duracionMusica)] : ['-shortest']), '-muxdelay', '0', '-flush_packets', '1', '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`);
-                console.log(`🎵 [MÚSICA] ${video.titulo}${video.artista ? ' — ' + video.artista : ''} | número ${video.numero || 'sin número'} | entrada ${esHls ? 'HLS M3U8' : 'video'} | salida ${PERFIL.w}x${PERFIL.h} a ${FPS_MUSICA} fps | logo original arriba-izquierda, sin banner ni animaciones; números reducidos`);
-                await new Promise(resolve => {
-                    const procMusica = spawn('ffmpeg', argsMusica);
-                    procesoActual = procMusica;
-                    procMusica.stderr.on('data', d => { const m=d.toString().trim(); if (m && !m.includes('frame=')) console.log(`[MÚSICA/FFMPEG] ${m.slice(-350)}`); });
-                    procMusica.on('close', code => { console.log(`ℹ️ [MÚSICA] Terminó ${video.desc} (código ${code}).`); if (procesoActual === procMusica) procesoActual = null; resolve(); });
-                    procMusica.on('error', e => { console.log(`❌ [MÚSICA] ${e.message}`); resolve(); });
-                });
-                continue;
-            }
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
             const modoC = (datasetConfig.ajustes || AJUSTES_DEFECTO).modoCodificacion || 'equilibrado';
@@ -1457,7 +1303,7 @@ async function motorCanalC() {
                 let ultimoFrame = Date.now();
                 const inicioProcTs = Date.now();
                 let lentoDesde = 0, omitidoPorLento = false;
-                const puedeOmitirPorLento = !video.alTerminar && (itemActual.tipo === 'programa_secuencia' || itemActual.tipo === 'programa_musica' || itemActual.tipo === 'gist');
+                const puedeOmitirPorLento = !video.alTerminar && (itemActual.tipo === 'programa_secuencia' || itemActual.tipo === 'gist');
                 let duracionActual = 0, tiempoActual = 0, cortePorHorario = false;
 
                 const verificadorHoraFin = setInterval(() => {
@@ -1476,7 +1322,7 @@ async function motorCanalC() {
                             console.log(`⏰ [LOG HORARIO] Límite alcanzado (${horaFinBloqueStr}). Cortando transmisión actual.`);
                             ffmpegProc.kill('SIGKILL');
                         }
-                    } else if ((itemActual.tipo === 'programa_secuencia' || itemActual.tipo === 'programa_musica' || itemActual.tipo === 'gist') && ajusteHorarioActivo() && !itemActual.forzado) {
+                    } else if ((itemActual.tipo === 'programa_secuencia' || itemActual.tipo === 'gist') && ajusteHorarioActivo() && !itemActual.forzado) {
                         // Si ya le toca a otro programa y a este video le falta más que la tolerancia, se corta
                         const ahoraProg = programaProgramadoAhora();
                         if (ahoraProg && ahoraProg.clave !== itemActual.claveSlot) {
