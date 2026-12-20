@@ -81,8 +81,7 @@ const LOGO_Y = 75;  // fijo: distancia al borde de arriba
 const HIMNO_VENTANA_MIN = 10;
 const UA_NAVEGADOR = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const DIR_OVERRIDES = '/tmp/overrides';
-// Promo musical externa: colocar bannermusic.mp4 junto a este servidor.
-const BANNER_MUSIC_PATH = path.join(__dirname, 'bannermusic.mp4');
+// La música se emite como un programa normal, sin banner musical adicional.
 const HIMNO_OFICIAL_URL = "https://files.catbox.moe/zvee4n.mp4";
 
 if (!fs.existsSync(DIR_OVERRIDES)) {
@@ -1340,40 +1339,34 @@ async function motorCanalC() {
                 const coverPath = await descargarImagenMusica(video.imagenNumero, `número ${video.numero}`);
                 const logoPathMusica = LOGO_PATH; // conserva el logo local existente; no consulta ni modifica logo_url
                 const logoActivo = !!logoPathMusica && fs.existsSync(logoPathMusica);
-                const bannerMusicaActivo = fs.existsSync(BANNER_MUSIC_PATH);
+                const FPS_MUSICA = Math.min(FPS_SALIDA, 15);
+                // Sin bannermusic.mp4: la música conserva la composición normal del canal.
                 const esHls = /\.m3u8(?:$|\?)/i.test(urlFinal);
                 const argsMusica = ['-hide_banner', '-loglevel', 'warning'];
                 if (esHls) argsMusica.push('-protocol_whitelist', 'file,http,https,tcp,tls,crypto,data', '-allowed_extensions', 'ALL');
                 argsMusica.push('-re', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-user_agent', UA_NAVEGADOR, '-i', urlFinal);
-                let inputLogo = -1, inputNumero = -1, inputBanner = -1;
+                let inputLogo = -1, inputNumero = -1;
                 let siguienteInput = 1;
-                if (logoActivo) { argsMusica.push('-loop', '1', '-framerate', String(FPS_SALIDA), '-i', logoPathMusica); inputLogo = siguienteInput++; }
-                if (coverPath) { argsMusica.push('-loop', '1', '-framerate', String(FPS_SALIDA), '-i', coverPath); inputNumero = siguienteInput++; }
-                if (bannerMusicaActivo) { argsMusica.push('-stream_loop', '-1', '-i', BANNER_MUSIC_PATH); inputBanner = siguienteInput++; }
+                if (logoActivo) { argsMusica.push('-loop', '1', '-framerate', String(FPS_MUSICA), '-i', logoPathMusica); inputLogo = siguienteInput++; }
+                if (coverPath) { argsMusica.push('-loop', '1', '-framerate', String(FPS_MUSICA), '-i', coverPath); inputNumero = siguienteInput++; }
 
-                // La pista de video del archivo es la base. Sin fades ni animaciones para reducir carga;
-                // conserva el logo original configurado y aplica chroma key al banner verde. Escala y agrega bandas si hace falta,
-                // manteniendo exactamente PERFIL.w x PERFIL.h (el formato/tamaño del canal).
-                let fc = `[0:v:0]scale=${PERFIL.w}:${PERFIL.h}:force_original_aspect_ratio=decrease,pad=${PERFIL.w}:${PERFIL.h}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${FPS_SALIDA},setsar=1,format=rgba[base];`;
+                // La pista del videoclip es la base. Sin banners, chroma key, fades ni animaciones.
+                // Se mantiene 648p y se limita la música a 15 fps para reducir carga en el contenedor.
+                let fc = `[0:v:0]scale=${PERFIL.w}:${PERFIL.h}:force_original_aspect_ratio=decrease,pad=${PERFIL.w}:${PERFIL.h}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${FPS_MUSICA},setsar=1,format=rgba[base];`;
                 let actual = 'base';
                 if (inputLogo >= 0) {
                     const wLogo = Math.max(40, Math.round(PERFIL.w * 0.12));
-                    fc += `[${inputLogo}:v]scale=${wLogo}:-1:force_original_aspect_ratio=decrease,format=rgba[logoM];[${actual}][logoM]overlay=W-w-24:24:eof_action=repeat[vlogo];`;
+                    fc += `[${inputLogo}:v]scale=${wLogo}:-1:force_original_aspect_ratio=decrease,format=rgba[logoM];[${actual}][logoM]overlay=24:24:eof_action=repeat[vlogo];`;
                     actual = 'vlogo';
                 }
                 if (inputNumero >= 0) {
-                    const anchoNumero = String(video.numero).trim() === '10' ? 180 : 220;
+                    const anchoNumero = String(video.numero).trim() === '10' ? 145 : 190;
                     fc += `[${inputNumero}:v]scale=${anchoNumero}:-1:force_original_aspect_ratio=decrease,format=rgba[numM];[${actual}][numM]overlay=W-w-30:H-h-30:eof_action=repeat:enable='gte(t,15)'[vnum];`;
                     actual = 'vnum';
                 }
-                if (inputBanner >= 0) {
-                    const bannerW = Math.round(PERFIL.w * 0.42);
-                    fc += `[${inputBanner}:v]scale=${bannerW}:-1:force_original_aspect_ratio=decrease,chromakey=0x00FF00:0.32:0.12,format=rgba[bannerM];[${actual}][bannerM]overlay=W-w-24:H-h-24:eof_action=pass:enable='between(t,15,30)'[vbanner];`;
-                    actual = 'vbanner';
-                }
                 fc += `[${actual}]format=yuv420p[v];[0:a:0]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-                argsMusica.push('-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-sn', '-dn', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-b:v', `${BITRATE_VIDEO || PERFIL.kbps}k`, '-maxrate', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*1.5)}k`, '-bufsize', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*3)}k`, '-r', String(FPS_SALIDA), '-g', String(Math.round(FPS_SALIDA*SEGUNDOS_CUADRO_CLAVE)), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2', ...(duracionMusica ? ['-t', String(duracionMusica)] : ['-shortest']), '-muxdelay', '0', '-flush_packets', '1', '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`);
-                console.log(`🎵 [MÚSICA] ${video.titulo}${video.artista ? ' — ' + video.artista : ''} | número ${video.numero || 'sin número'} | entrada ${esHls ? 'HLS M3U8' : 'video'} | salida ${PERFIL.w}x${PERFIL.h} | logo original arriba-derecha 12%, sin animaciones; número 10 reducido; chroma key verde`);
+                argsMusica.push('-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-sn', '-dn', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-b:v', `${BITRATE_VIDEO || PERFIL.kbps}k`, '-maxrate', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*1.5)}k`, '-bufsize', `${Math.round((BITRATE_VIDEO || PERFIL.kbps)*3)}k`, '-r', String(FPS_MUSICA), '-g', String(Math.round(FPS_MUSICA*SEGUNDOS_CUADRO_CLAVE)), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2', ...(duracionMusica ? ['-t', String(duracionMusica)] : ['-shortest']), '-muxdelay', '0', '-flush_packets', '1', '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`);
+                console.log(`🎵 [MÚSICA] ${video.titulo}${video.artista ? ' — ' + video.artista : ''} | número ${video.numero || 'sin número'} | entrada ${esHls ? 'HLS M3U8' : 'video'} | salida ${PERFIL.w}x${PERFIL.h} a ${FPS_MUSICA} fps | logo original arriba-izquierda, sin banner ni animaciones; números reducidos`);
                 await new Promise(resolve => {
                     const procMusica = spawn('ffmpeg', argsMusica);
                     procesoActual = procMusica;
