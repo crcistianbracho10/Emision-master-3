@@ -731,7 +731,7 @@ setInterval(() => {
 // de 648p (o la más cercana inferior). Si no existe, usar la variante más pequeña
 // disponible y el filtro de FFmpeg la ajustará a 648p.
 async function resolverVarianteHls648(url) {
-    if (!url || !/\.m3u8(?:[?#]|$)/i.test(url)) return url;
+    if (!url || !/\.m3u8(?:[?#]|$)/i.test(url)) return { url, audioUrl: null };
     try {
         const r = await axios.get(url, {
             responseType: 'text',
@@ -739,9 +739,18 @@ async function resolverVarianteHls648(url) {
             headers: { 'User-Agent': UA_NAVEGADOR }
         });
         const manifiesto = String(r.data || '');
-        if (!manifiesto.includes('#EXTM3U')) return url;
+        if (!manifiesto.includes('#EXTM3U')) return { url, audioUrl: null };
 
         const lineas = manifiesto.split(/\r?\n/);
+        const audios = new Map();
+        for (const lineaRaw of lineas) {
+            const linea = lineaRaw.trim();
+            if (!linea.startsWith('#EXT-X-MEDIA:') || !/TYPE=AUDIO/i.test(linea)) continue;
+            const grupo = linea.match(/GROUP-ID="([^"]+)"/i);
+            const uri = linea.match(/URI="([^"]+)"/i);
+            if (grupo && uri) audios.set(grupo[1], new URL(uri[1], url).toString());
+        }
+
         const variantes = [];
         for (let i = 0; i < lineas.length; i++) {
             const linea = lineas[i].trim();
@@ -749,6 +758,7 @@ async function resolverVarianteHls648(url) {
             const attrs = linea.slice(linea.indexOf(':') + 1);
             const res = attrs.match(/RESOLUTION=(\d+)x(\d+)/i);
             const bw = attrs.match(/(?:AVERAGE-BANDWIDTH|BANDWIDTH)=(\d+)/i);
+            const audioGrupo = attrs.match(/AUDIO="([^"]+)"/i);
             let uri = '';
             for (let j = i + 1; j < lineas.length; j++) {
                 const candidate = lineas[j].trim();
@@ -756,19 +766,25 @@ async function resolverVarianteHls648(url) {
             }
             if (!uri) continue;
             const height = res ? Number(res[2]) : 0;
-            variantes.push({ url: new URL(uri, url).toString(), height, bandwidth: bw ? Number(bw[1]) : 0 });
+            variantes.push({
+                url: new URL(uri, url).toString(),
+                height,
+                bandwidth: bw ? Number(bw[1]) : 0,
+                audioUrl: audioGrupo ? (audios.get(audioGrupo[1]) || null) : null
+            });
         }
-        if (!variantes.length) return url;
+        if (!variantes.length) return { url, audioUrl: null };
         const inferiores = variantes.filter(v => v.height > 0 && v.height <= 648);
         const elegidas = inferiores.length
             ? inferiores.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
             : variantes.sort((a, b) => (a.height || Infinity) - (b.height || Infinity) || a.bandwidth - b.bandwidth);
         const elegida = elegidas[0];
         console.log(`🎚️ [MÚSICA] Variante HLS elegida: ${elegida.height || 'resolución no indicada'}p (objetivo 648p).`);
-        return elegida.url;
+        if (elegida.audioUrl) console.log('🔊 [MÚSICA] Se detectó pista de audio HLS independiente; se conectará junto al video.');
+        return { url: elegida.url, audioUrl: elegida.audioUrl };
     } catch (e) {
         console.log(`⚠️ [MÚSICA] No se pudo leer el master HLS; se usará la URL original: ${e.message}`);
-        return url;
+        return { url, audioUrl: null };
     }
 }
 
@@ -1387,8 +1403,11 @@ async function motorCanalC() {
             // Posición horizontal del logo (LOGO_X fijo)
             let xPos = video.logoDer ? `main_w-overlay_w-${LOGO_X}` : String(LOGO_X);
             let urlFinal = corregirUrl(video.url);
+            let audioHlsUrl = null;
             if (video.calidadAuto648) {
-                urlFinal = await resolverVarianteHls648(urlFinal);
+                const varianteHls = await resolverVarianteHls648(urlFinal);
+                urlFinal = varianteHls.url || urlFinal;
+                audioHlsUrl = varianteHls.audioUrl || null;
             }
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
@@ -1449,6 +1468,12 @@ async function motorCanalC() {
                     const imagenDataset = `http://127.0.0.1:${port}/_hf/numeros/${video.numeroImagen}.png`;
                     ffmpegArgs.push('-loop', '1', '-framerate', String(FPS_SALIDA), '-i', imagenDataset);
                 }
+                // Algunos masters HLS separan video y audio en pistas distintas.
+                // La imagen del número ocupa el índice 2; la pista de audio externa, el 3.
+                if (audioHlsUrl) {
+                    ffmpegArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+                        '-thread_queue_size', '512', '-re', '-i', audioHlsUrl);
+                }
                 const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
                 const logoX720 = Math.round(LOGO_X * sel.w / 1920);
                 const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
@@ -1461,14 +1486,17 @@ async function motorCanalC() {
                 } else {
                     filterComplex += `[v1]format=yuv420p[v];`;
                 }
-                filterComplex += `[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
+                // No se filtra [0:a] obligatoriamente: algunos HLS 360p/480p son
+                // solo video y el audio viene en otra URL. Así se evita el error
+                // "Stream specifier ':a' ... matches no streams".
+                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]');
+                ffmpegArgs.push('-map', audioHlsUrl ? '3:a:0?' : '0:a?');
                 ffmpegArgs.push(
                     '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
                     ...(HILOS ? ['-threads', HILOS] : []),
                     '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
                     '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
-                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
+                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2', '-ar', '44100',
                     '-max_muxing_queue_size', '1024',
                     '-muxdelay', '0', '-flush_packets', '1',
                     '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`
