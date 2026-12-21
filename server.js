@@ -1477,20 +1477,35 @@ async function motorCanalC() {
                 const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
                 const logoX720 = Math.round(LOGO_X * sel.w / 1920);
                 const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
-                let filterComplex = video.logo
-                    ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];`
-                    : `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
-                if (video.numeroImagen) {
-                    filterComplex += `[2:v]scale=130:130:force_original_aspect_ratio=decrease,pad=130:130:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero];[v1][numero]overlay=main_w-overlay_w-36:main_h-overlay_h-36:shortest=1[v2];`;
-                    filterComplex += `[v2]format=yuv420p[v];`;
+
+                // Construir el grafo por etapas evita filtros vacíos ("No such filter: ''").
+                // Cada segmento se agrega completo y se une con un solo punto y coma.
+                const filtrosVideo = [];
+                if (video.logo) {
+                    filtrosVideo.push(`[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg]`);
+                    filtrosVideo.push(`[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo]`);
+                    filtrosVideo.push(`[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1]`);
                 } else {
-                    filterComplex += `[v1]format=yuv420p[v];`;
+                    filtrosVideo.push(`[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1]`);
                 }
-                // No se filtra [0:a] obligatoriamente: algunos HLS 360p/480p son
-                // solo video y el audio viene en otra URL. Así se evita el error
-                // "Stream specifier ':a' ... matches no streams".
+
+                if (video.numeroImagen) {
+                    filtrosVideo.push('[2:v]scale=130:130:force_original_aspect_ratio=decrease,pad=130:130:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero]');
+                    filtrosVideo.push('[v1][numero]overlay=main_w-overlay_w-36:main_h-overlay_h-36:shortest=1[v2]');
+                    filtrosVideo.push('[v2]format=yuv420p[v]');
+                } else {
+                    filtrosVideo.push('[v1]format=yuv420p[v]');
+                }
+                const filterComplex = filtrosVideo.filter(f => typeof f === 'string' && f.trim().length > 0).join(';');
+                if (!filterComplex || filterComplex.includes(';;') || filterComplex.startsWith(';') || filterComplex.endsWith(';')) {
+                    throw new Error(`Grafo de filtros de video inválido: ${filterComplex}`);
+                }
+
+                // El audio puede venir integrado en el video o en una URL HLS independiente.
+                // Índices: 0=video, 1=logo/entrada auxiliar, 2=número (si existe), 3=audio externo (si hay número).
+                const indiceAudioExterno = 2 + (video.numeroImagen ? 1 : 0);
                 ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]');
-                ffmpegArgs.push('-map', audioHlsUrl ? '3:a:0?' : '0:a?');
+                ffmpegArgs.push('-map', audioHlsUrl ? `${indiceAudioExterno}:a:0?` : '0:a:0?');
                 ffmpegArgs.push(
                     '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
                     ...(HILOS ? ['-threads', HILOS] : []),
