@@ -106,7 +106,6 @@ const AJUSTES_DEFECTO = {
 };
 
 let playlistDataset = [];
-let ultimaFirmaPlaylistDataset = '';
 let datasetConfig = {
     vivo: [],
     programacion: [],
@@ -357,14 +356,11 @@ function interpretarPlaylistDataset(texto) {
         const artista = String(item.artista || '').trim();
         return {
             ...item,
-            numero: item.numero !== undefined && item.numero !== null && String(item.numero).trim() !== '' && Number.isFinite(Number(item.numero)) ? Number(item.numero) : null,
+            numero: Number.isFinite(Number(item.numero)) ? Number(item.numero) : null,
             url: item.video || item.url || item.src || '',
             title: artista ? `${titulo} — ${artista}` : titulo
         };
     }).filter(x => x && typeof x.url === 'string' && x.url.trim())
-      // Elimina URLs duplicadas: una misma canción no debe aparecer dos veces en la lista.
-      .filter((x, i, arr) => arr.findIndex(y => y.url.trim() === x.url.trim()) === i)
-      // Orden numérico descendente real: 10, 9, 8 ... 1. Si falta número, conserva el orden original al final.
       .sort((a, b) => {
           if (a.numero !== null && b.numero !== null) return b.numero - a.numero;
           if (a.numero !== null) return -1;
@@ -471,20 +467,8 @@ async function sincronizarDataset() {
         }
 
         if (playlistTextoRemoto !== null) {
-            const nuevaPlaylist = interpretarPlaylistDataset(playlistTextoRemoto);
-            const nuevaFirma = JSON.stringify(nuevaPlaylist.map(x => ({ numero: x.numero, url: x.url })));
-            // Una sincronización idéntica NO reinicia el índice: evita volver al video 10 cada 40 segundos.
-            if (nuevaFirma !== ultimaFirmaPlaylistDataset) {
-                playlistDataset = nuevaPlaylist;
-                ultimaFirmaPlaylistDataset = nuevaFirma;
-                indiceGistActual = 0;
-                musicasDesdeUltimaPublicidad = 0;
-                playlistDatasetAgotadaInformada = false;
-                console.log(`📃 [PLAYLIST] Lista nueva: ${playlistDataset.length} videos únicos; orden 10 → 1. Índice reiniciado una sola vez.`);
-            } else {
-                playlistDataset = nuevaPlaylist;
-                console.log(`📃 [PLAYLIST] Lista verificada: ${playlistDataset.length} videos únicos; se conserva el avance (${indiceGistActual}/${playlistDataset.length}).`);
-            }
+            playlistDataset = interpretarPlaylistDataset(playlistTextoRemoto);
+            console.log(`📃 [PLAYLIST] Dataset actualizado: ${playlistDataset.length} videos; orden de emisión 10 → 1.`);
         }
         // Las imágenes numeradas se leen directamente del Dataset mediante el proxy privado /_hf/numeros/.
 
@@ -731,7 +715,7 @@ setInterval(() => {
 // de 648p (o la más cercana inferior). Si no existe, usar la variante más pequeña
 // disponible y el filtro de FFmpeg la ajustará a 648p.
 async function resolverVarianteHls648(url) {
-    if (!url || !/\.m3u8(?:[?#]|$)/i.test(url)) return { url, audioUrl: null };
+    if (!url || !/\.m3u8(?:[?#]|$)/i.test(url)) return url;
     try {
         const r = await axios.get(url, {
             responseType: 'text',
@@ -739,18 +723,9 @@ async function resolverVarianteHls648(url) {
             headers: { 'User-Agent': UA_NAVEGADOR }
         });
         const manifiesto = String(r.data || '');
-        if (!manifiesto.includes('#EXTM3U')) return { url, audioUrl: null };
+        if (!manifiesto.includes('#EXTM3U')) return url;
 
         const lineas = manifiesto.split(/\r?\n/);
-        const audios = new Map();
-        for (const lineaRaw of lineas) {
-            const linea = lineaRaw.trim();
-            if (!linea.startsWith('#EXT-X-MEDIA:') || !/TYPE=AUDIO/i.test(linea)) continue;
-            const grupo = linea.match(/GROUP-ID="([^"]+)"/i);
-            const uri = linea.match(/URI="([^"]+)"/i);
-            if (grupo && uri) audios.set(grupo[1], new URL(uri[1], url).toString());
-        }
-
         const variantes = [];
         for (let i = 0; i < lineas.length; i++) {
             const linea = lineas[i].trim();
@@ -758,7 +733,6 @@ async function resolverVarianteHls648(url) {
             const attrs = linea.slice(linea.indexOf(':') + 1);
             const res = attrs.match(/RESOLUTION=(\d+)x(\d+)/i);
             const bw = attrs.match(/(?:AVERAGE-BANDWIDTH|BANDWIDTH)=(\d+)/i);
-            const audioGrupo = attrs.match(/AUDIO="([^"]+)"/i);
             let uri = '';
             for (let j = i + 1; j < lineas.length; j++) {
                 const candidate = lineas[j].trim();
@@ -766,25 +740,19 @@ async function resolverVarianteHls648(url) {
             }
             if (!uri) continue;
             const height = res ? Number(res[2]) : 0;
-            variantes.push({
-                url: new URL(uri, url).toString(),
-                height,
-                bandwidth: bw ? Number(bw[1]) : 0,
-                audioUrl: audioGrupo ? (audios.get(audioGrupo[1]) || null) : null
-            });
+            variantes.push({ url: new URL(uri, url).toString(), height, bandwidth: bw ? Number(bw[1]) : 0 });
         }
-        if (!variantes.length) return { url, audioUrl: null };
+        if (!variantes.length) return url;
         const inferiores = variantes.filter(v => v.height > 0 && v.height <= 648);
         const elegidas = inferiores.length
             ? inferiores.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
             : variantes.sort((a, b) => (a.height || Infinity) - (b.height || Infinity) || a.bandwidth - b.bandwidth);
         const elegida = elegidas[0];
         console.log(`🎚️ [MÚSICA] Variante HLS elegida: ${elegida.height || 'resolución no indicada'}p (objetivo 648p).`);
-        if (elegida.audioUrl) console.log('🔊 [MÚSICA] Se detectó pista de audio HLS independiente; se conectará junto al video.');
-        return { url: elegida.url, audioUrl: elegida.audioUrl };
+        return elegida.url;
     } catch (e) {
         console.log(`⚠️ [MÚSICA] No se pudo leer el master HLS; se usará la URL original: ${e.message}`);
-        return { url, audioUrl: null };
+        return url;
     }
 }
 
@@ -903,11 +871,9 @@ setInterval(() => {
 
 // Devuelve TODAS las URLs de publicidad.txt (no solo la primera)
 function getTodaPublicidad() {
-    const vistos = new Set();
     return (datasetConfig.publicidad || [])
         .filter(p => p && (p.video || p.url))
-        .map(p => corregirUrl(p.video || p.url))
-        .filter(url => url && !vistos.has(url) && vistos.add(url));
+        .map(p => corregirUrl(p.video || p.url));
 }
 
 // Busca en next.txt el video "A continuación" del programa
@@ -964,8 +930,6 @@ function bloqueVencido(item) {
 }
 
 let indiceGistActual = 0;
-let musicasDesdeUltimaPublicidad = 0;
-let playlistDatasetAgotadaInformada = false;
 
 function obtenerElementoActualEnEmision() {
     const { horaStr, horaCompletaStr } = obtenerTiempoVenezuela();
@@ -1172,68 +1136,25 @@ function obtenerElementoActualEnEmision() {
         }
     }
 
-    if (playlistDataset.length > 0 && indiceGistActual < playlistDataset.length) {
-        const indiceActual = indiceGistActual;
-        const itemPlaylist = playlistDataset[indiceActual];
-        // La lista ya se ordena por número descendente (10 → 1) al leer playlist.txt.
-        // Si algún registro no trae número, se asigna según su posición de emisión.
-        const numeroDeclarado = Number(itemPlaylist.numero);
-        const numeroImagen = Number.isFinite(numeroDeclarado) && itemPlaylist.numero !== null && itemPlaylist.numero !== ''
-            ? Math.max(1, Math.min(10, numeroDeclarado))
-            : Math.max(1, Math.min(10, 10 - (indiceActual % 10)));
+    if (playlistDataset.length > 0) {
+        if (indiceGistActual >= playlistDataset.length) indiceGistActual = 0;
+        const itemPlaylist = playlistDataset[indiceGistActual];
+        const numeroImagen = Number.isFinite(Number(itemPlaylist.numero))
+            ? Math.max(1, Math.min(10, Number(itemPlaylist.numero)))
+            : Math.max(1, Math.min(10, 10 - (indiceGistActual % 10)));
         indiceGistActual++;
-        musicasDesdeUltimaPublicidad++;
-
         estadoActualTransmision.tituloActual = itemPlaylist.title || `Playlist ${numeroImagen}`;
         estadoActualTransmision.programaActual = 'Playlist del Dataset';
-        estadoActualTransmision.aContinuacion = musicasDesdeUltimaPublicidad >= 2 ? 'Pausa comercial' : 'Siguiente música';
-
-        const secuenciaPlaylist = [{
-            url: corregirUrl(itemPlaylist.url),
-            logo: false,
-            logoDer: false,
-            numeroImagen,
-            calidadAuto648: true,
-            recodificar: true,
-            permiteBanner: false,
-            desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}`
-        }];
-
-        // Después de cada pareja de músicas se reproduce el bloque publicitario completo.
-        if (musicasDesdeUltimaPublicidad >= 2) {
-            const anunciosPlaylist = getTodaPublicidad();
-            anunciosPlaylist.forEach((urlAnuncio, n) => {
-                secuenciaPlaylist.push({
-                    url: urlAnuncio,
-                    logo: false,
-                    logoDer: false,
-                    permiteBanner: false,
-                    desc: `Pausa Comercial (${n + 1}/${anunciosPlaylist.length})`
-                });
-            });
-            if (anunciosPlaylist.length > 0) {
-                console.log(`📢 [PLAYLIST] Pausa comercial después de 2 músicas: ${anunciosPlaylist.length} anuncio(s).`);
-            } else {
-                console.log('⚠️ [PLAYLIST] Tocaban anuncios después de 2 músicas, pero publicidad.txt no contiene videos.');
-            }
-            musicasDesdeUltimaPublicidad = 0;
-        }
-
+        estadoActualTransmision.aContinuacion = 'Programación en Espera';
         return {
             tipo: 'dataset_playlist',
             claveSlot: slotCompletado || null,
             // Solo la música usa la variante de origen de hasta 648p y conserva su número.
             // La salida general del canal y los demás programas no se modifican.
-            secuencia: secuenciaPlaylist
+            secuencia: [{ url: corregirUrl(itemPlaylist.url), logo: false, logoDer: false, numeroImagen, calidadAuto648: true, recodificar: true, permiteBanner: false, desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}` }]
         };
     }
 
-    if (playlistDataset.length > 0 && indiceGistActual >= playlistDataset.length) {
-        if (!playlistDatasetAgotadaInformada) {
-            console.log(`🏁 [PLAYLIST] Lista terminada: se emitieron ${playlistDataset.length} videos únicos del 10 al 1. No se repetirá automáticamente.`);
-            playlistDatasetAgotadaInformada = true;
-        }
-    }
     estadoActualTransmision.tituloActual = "Señal de Ajuste";
     estadoActualTransmision.programaActual = "Mantenimiento";
     estadoActualTransmision.aContinuacion = "Ninguna";
@@ -1403,11 +1324,8 @@ async function motorCanalC() {
             // Posición horizontal del logo (LOGO_X fijo)
             let xPos = video.logoDer ? `main_w-overlay_w-${LOGO_X}` : String(LOGO_X);
             let urlFinal = corregirUrl(video.url);
-            let audioHlsUrl = null;
             if (video.calidadAuto648) {
-                const varianteHls = await resolverVarianteHls648(urlFinal);
-                urlFinal = varianteHls.url || urlFinal;
-                audioHlsUrl = varianteHls.audioUrl || null;
+                urlFinal = await resolverVarianteHls648(urlFinal);
             }
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
@@ -1468,50 +1386,26 @@ async function motorCanalC() {
                     const imagenDataset = `http://127.0.0.1:${port}/_hf/numeros/${video.numeroImagen}.png`;
                     ffmpegArgs.push('-loop', '1', '-framerate', String(FPS_SALIDA), '-i', imagenDataset);
                 }
-                // Algunos masters HLS separan video y audio en pistas distintas.
-                // La imagen del número ocupa el índice 2; la pista de audio externa, el 3.
-                if (audioHlsUrl) {
-                    ffmpegArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
-                        '-thread_queue_size', '512', '-re', '-i', audioHlsUrl);
-                }
                 const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
                 const logoX720 = Math.round(LOGO_X * sel.w / 1920);
                 const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
-
-                // Construir el grafo por etapas evita filtros vacíos ("No such filter: ''").
-                // Cada segmento se agrega completo y se une con un solo punto y coma.
-                const filtrosVideo = [];
-                if (video.logo) {
-                    filtrosVideo.push(`[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg]`);
-                    filtrosVideo.push(`[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo]`);
-                    filtrosVideo.push(`[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1]`);
-                } else {
-                    filtrosVideo.push(`[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1]`);
-                }
-
+                let filterComplex = video.logo
+                    ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];`
+                    : `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
                 if (video.numeroImagen) {
-                    filtrosVideo.push('[2:v]scale=130:130:force_original_aspect_ratio=decrease,pad=130:130:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero]');
-                    filtrosVideo.push('[v1][numero]overlay=main_w-overlay_w-36:main_h-overlay_h-36:shortest=1[v2]');
-                    filtrosVideo.push('[v2]format=yuv420p[v]');
+                    filterComplex += `[2:v]scale=130:130:force_original_aspect_ratio=decrease,pad=130:130:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero];[v1][numero]overlay=main_w-overlay_w-36:main_h-overlay_h-36:shortest=1[v2];`;
+                    filterComplex += `[v2]format=yuv420p[v];`;
                 } else {
-                    filtrosVideo.push('[v1]format=yuv420p[v]');
+                    filterComplex += `[v1]format=yuv420p[v];`;
                 }
-                const filterComplex = filtrosVideo.filter(f => typeof f === 'string' && f.trim().length > 0).join(';');
-                if (!filterComplex || filterComplex.includes(';;') || filterComplex.startsWith(';') || filterComplex.endsWith(';')) {
-                    throw new Error(`Grafo de filtros de video inválido: ${filterComplex}`);
-                }
-
-                // El audio puede venir integrado en el video o en una URL HLS independiente.
-                // Índices: 0=video, 1=logo/entrada auxiliar, 2=número (si existe), 3=audio externo (si hay número).
-                const indiceAudioExterno = 2 + (video.numeroImagen ? 1 : 0);
-                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]');
-                ffmpegArgs.push('-map', audioHlsUrl ? `${indiceAudioExterno}:a:0?` : '0:a:0?');
+                filterComplex += `[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
                 ffmpegArgs.push(
                     '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
                     ...(HILOS ? ['-threads', HILOS] : []),
                     '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
                     '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
-                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2', '-ar', '44100',
+                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
                     '-max_muxing_queue_size', '1024',
                     '-muxdelay', '0', '-flush_packets', '1',
                     '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`
