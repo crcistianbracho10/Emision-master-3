@@ -930,6 +930,7 @@ function bloqueVencido(item) {
 }
 
 let indiceGistActual = 0;
+let musicasDesdeUltimaPublicidad = 0;
 
 function obtenerElementoActualEnEmision() {
     const { horaStr, horaCompletaStr } = obtenerTiempoVenezuela();
@@ -1138,20 +1139,58 @@ function obtenerElementoActualEnEmision() {
 
     if (playlistDataset.length > 0) {
         if (indiceGistActual >= playlistDataset.length) indiceGistActual = 0;
-        const itemPlaylist = playlistDataset[indiceGistActual];
-        const numeroImagen = Number.isFinite(Number(itemPlaylist.numero))
-            ? Math.max(1, Math.min(10, Number(itemPlaylist.numero)))
-            : Math.max(1, Math.min(10, 10 - (indiceGistActual % 10)));
+        const indiceActual = indiceGistActual;
+        const itemPlaylist = playlistDataset[indiceActual];
+        // La lista ya se ordena por número descendente (10 → 1) al leer playlist.txt.
+        // Si algún registro no trae número, se asigna según su posición de emisión.
+        const numeroDeclarado = Number(itemPlaylist.numero);
+        const numeroImagen = Number.isFinite(numeroDeclarado) && itemPlaylist.numero !== null && itemPlaylist.numero !== ''
+            ? Math.max(1, Math.min(10, numeroDeclarado))
+            : Math.max(1, Math.min(10, 10 - (indiceActual % 10)));
         indiceGistActual++;
+        musicasDesdeUltimaPublicidad++;
+
         estadoActualTransmision.tituloActual = itemPlaylist.title || `Playlist ${numeroImagen}`;
         estadoActualTransmision.programaActual = 'Playlist del Dataset';
-        estadoActualTransmision.aContinuacion = 'Programación en Espera';
+        estadoActualTransmision.aContinuacion = musicasDesdeUltimaPublicidad >= 2 ? 'Pausa comercial' : 'Siguiente música';
+
+        const secuenciaPlaylist = [{
+            url: corregirUrl(itemPlaylist.url),
+            logo: false,
+            logoDer: false,
+            numeroImagen,
+            calidadAuto648: true,
+            recodificar: true,
+            permiteBanner: false,
+            desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}`
+        }];
+
+        // Después de cada pareja de músicas se reproduce el bloque publicitario completo.
+        if (musicasDesdeUltimaPublicidad >= 2) {
+            const anunciosPlaylist = getTodaPublicidad();
+            anunciosPlaylist.forEach((urlAnuncio, n) => {
+                secuenciaPlaylist.push({
+                    url: urlAnuncio,
+                    logo: false,
+                    logoDer: false,
+                    permiteBanner: false,
+                    desc: `Pausa Comercial (${n + 1}/${anunciosPlaylist.length})`
+                });
+            });
+            if (anunciosPlaylist.length > 0) {
+                console.log(`📢 [PLAYLIST] Pausa comercial después de 2 músicas: ${anunciosPlaylist.length} anuncio(s).`);
+            } else {
+                console.log('⚠️ [PLAYLIST] Tocaban anuncios después de 2 músicas, pero publicidad.txt no contiene videos.');
+            }
+            musicasDesdeUltimaPublicidad = 0;
+        }
+
         return {
             tipo: 'dataset_playlist',
             claveSlot: slotCompletado || null,
             // Solo la música usa la variante de origen de hasta 648p y conserva su número.
             // La salida general del canal y los demás programas no se modifican.
-            secuencia: [{ url: corregirUrl(itemPlaylist.url), logo: false, logoDer: false, numeroImagen, calidadAuto648: true, recodificar: true, permiteBanner: false, desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}` }]
+            secuencia: secuenciaPlaylist
         };
     }
 
