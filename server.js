@@ -350,10 +350,23 @@ function interpretarPlaylistDataset(texto) {
     } catch (e) { filas = null; }
     if (!filas) filas = texto.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith('#'));
     return filas.map((item, i) => {
-        if (typeof item === 'string') return { url: item.trim(), title: `Playlist ${i + 1}` };
+        if (typeof item === 'string') return { url: item.trim(), title: `Playlist ${i + 1}`, numero: null };
         if (!item || typeof item !== 'object') return null;
-        return { ...item, url: item.video || item.url || item.src || '', title: item.title || item.nombre || `Playlist ${i + 1}` };
-    }).filter(x => x && typeof x.url === 'string' && x.url.trim()).reverse();
+        const titulo = String(item.titulo || item.title || item.nombre || `Playlist ${i + 1}`).trim();
+        const artista = String(item.artista || '').trim();
+        return {
+            ...item,
+            numero: Number.isFinite(Number(item.numero)) ? Number(item.numero) : null,
+            url: item.video || item.url || item.src || '',
+            title: artista ? `${titulo} — ${artista}` : titulo
+        };
+    }).filter(x => x && typeof x.url === 'string' && x.url.trim())
+      .sort((a, b) => {
+          if (a.numero !== null && b.numero !== null) return b.numero - a.numero;
+          if (a.numero !== null) return -1;
+          if (b.numero !== null) return 1;
+          return 0;
+      });
 }
 
 function normalizarArchivoListaPrograma(valor) {
@@ -1078,7 +1091,9 @@ function obtenerElementoActualEnEmision() {
     if (playlistDataset.length > 0) {
         if (indiceGistActual >= playlistDataset.length) indiceGistActual = 0;
         const itemPlaylist = playlistDataset[indiceGistActual];
-        const numeroImagen = Math.max(1, Math.min(10, 10 - (indiceGistActual % 10)));
+        const numeroImagen = Number.isFinite(Number(itemPlaylist.numero))
+            ? Math.max(1, Math.min(10, Number(itemPlaylist.numero)))
+            : Math.max(1, Math.min(10, 10 - (indiceGistActual % 10)));
         indiceGistActual++;
         estadoActualTransmision.tituloActual = itemPlaylist.title || `Playlist ${numeroImagen}`;
         estadoActualTransmision.programaActual = 'Playlist del Dataset';
