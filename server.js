@@ -373,7 +373,9 @@ function normalizarArchivoListaPrograma(valor) {
     if (typeof valor !== 'string' || !valor.trim()) return null;
     let ruta = valor.trim().replace(/\\/g, '/').replace(/^\/+/, '');
     if (ruta.includes('..') || /^https?:\/\//i.test(ruta)) return null;
-    if (!ruta.includes('/')) ruta = `programas/${ruta}`;
+    // playlist.txt es una lista principal ubicada en la raíz del Dataset.
+    // Los nombres simples de otros programas conservan la carpeta programas/.
+    if (!ruta.includes('/') && ruta.toLowerCase() !== 'playlist.txt') ruta = `programas/${ruta}`;
     if (!/\.[a-z0-9]+$/i.test(ruta)) ruta += '.txt';
     return ruta;
 }
@@ -868,7 +870,8 @@ function obtenerListaDePrograma(prog) {
     if (n.includes('magazine')) return datasetConfig.magazine;
     if (n.includes('secretos') || n.includes('prosperidad')) return datasetConfig.secretosProsperidad;
     if (n.includes('cartas') || n.includes('taron')) return datasetConfig.cartasTaron;
-    return datasetConfig.magazine.length > 0 ? datasetConfig.magazine : datasetConfig.cartasTaron;
+    // No sustituir una lista desconocida o no cargada por Magazine Zuliano.
+    return [];
 }
 
 // Decide si hay que saltar el resto de la secuencia (solo ENTRE videos, nunca a mitad de uno)
