@@ -106,6 +106,7 @@ const AJUSTES_DEFECTO = {
 };
 
 let playlistDataset = [];
+let ultimaFirmaPlaylistDataset = '';
 let datasetConfig = {
     vivo: [],
     programacion: [],
@@ -356,11 +357,14 @@ function interpretarPlaylistDataset(texto) {
         const artista = String(item.artista || '').trim();
         return {
             ...item,
-            numero: Number.isFinite(Number(item.numero)) ? Number(item.numero) : null,
+            numero: item.numero !== undefined && item.numero !== null && String(item.numero).trim() !== '' && Number.isFinite(Number(item.numero)) ? Number(item.numero) : null,
             url: item.video || item.url || item.src || '',
             title: artista ? `${titulo} — ${artista}` : titulo
         };
     }).filter(x => x && typeof x.url === 'string' && x.url.trim())
+      // Elimina URLs duplicadas: una misma canción no debe aparecer dos veces en la lista.
+      .filter((x, i, arr) => arr.findIndex(y => y.url.trim() === x.url.trim()) === i)
+      // Orden numérico descendente real: 10, 9, 8 ... 1. Si falta número, conserva el orden original al final.
       .sort((a, b) => {
           if (a.numero !== null && b.numero !== null) return b.numero - a.numero;
           if (a.numero !== null) return -1;
@@ -467,8 +471,20 @@ async function sincronizarDataset() {
         }
 
         if (playlistTextoRemoto !== null) {
-            playlistDataset = interpretarPlaylistDataset(playlistTextoRemoto);
-            console.log(`📃 [PLAYLIST] Dataset actualizado: ${playlistDataset.length} videos; orden de emisión 10 → 1.`);
+            const nuevaPlaylist = interpretarPlaylistDataset(playlistTextoRemoto);
+            const nuevaFirma = JSON.stringify(nuevaPlaylist.map(x => ({ numero: x.numero, url: x.url })));
+            // Una sincronización idéntica NO reinicia el índice: evita volver al video 10 cada 40 segundos.
+            if (nuevaFirma !== ultimaFirmaPlaylistDataset) {
+                playlistDataset = nuevaPlaylist;
+                ultimaFirmaPlaylistDataset = nuevaFirma;
+                indiceGistActual = 0;
+                musicasDesdeUltimaPublicidad = 0;
+                playlistDatasetAgotadaInformada = false;
+                console.log(`📃 [PLAYLIST] Lista nueva: ${playlistDataset.length} videos únicos; orden 10 → 1. Índice reiniciado una sola vez.`);
+            } else {
+                playlistDataset = nuevaPlaylist;
+                console.log(`📃 [PLAYLIST] Lista verificada: ${playlistDataset.length} videos únicos; se conserva el avance (${indiceGistActual}/${playlistDataset.length}).`);
+            }
         }
         // Las imágenes numeradas se leen directamente del Dataset mediante el proxy privado /_hf/numeros/.
 
@@ -871,9 +887,11 @@ setInterval(() => {
 
 // Devuelve TODAS las URLs de publicidad.txt (no solo la primera)
 function getTodaPublicidad() {
+    const vistos = new Set();
     return (datasetConfig.publicidad || [])
         .filter(p => p && (p.video || p.url))
-        .map(p => corregirUrl(p.video || p.url));
+        .map(p => corregirUrl(p.video || p.url))
+        .filter(url => url && !vistos.has(url) && vistos.add(url));
 }
 
 // Busca en next.txt el video "A continuación" del programa
@@ -931,6 +949,7 @@ function bloqueVencido(item) {
 
 let indiceGistActual = 0;
 let musicasDesdeUltimaPublicidad = 0;
+let playlistDatasetAgotadaInformada = false;
 
 function obtenerElementoActualEnEmision() {
     const { horaStr, horaCompletaStr } = obtenerTiempoVenezuela();
@@ -1137,8 +1156,7 @@ function obtenerElementoActualEnEmision() {
         }
     }
 
-    if (playlistDataset.length > 0) {
-        if (indiceGistActual >= playlistDataset.length) indiceGistActual = 0;
+    if (playlistDataset.length > 0 && indiceGistActual < playlistDataset.length) {
         const indiceActual = indiceGistActual;
         const itemPlaylist = playlistDataset[indiceActual];
         // La lista ya se ordena por número descendente (10 → 1) al leer playlist.txt.
@@ -1194,6 +1212,12 @@ function obtenerElementoActualEnEmision() {
         };
     }
 
+    if (playlistDataset.length > 0 && indiceGistActual >= playlistDataset.length) {
+        if (!playlistDatasetAgotadaInformada) {
+            console.log(`🏁 [PLAYLIST] Lista terminada: se emitieron ${playlistDataset.length} videos únicos del 10 al 1. No se repetirá automáticamente.`);
+            playlistDatasetAgotadaInformada = true;
+        }
+    }
     estadoActualTransmision.tituloActual = "Señal de Ajuste";
     estadoActualTransmision.programaActual = "Mantenimiento";
     estadoActualTransmision.aContinuacion = "Ninguna";
