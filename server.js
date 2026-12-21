@@ -711,6 +711,51 @@ setInterval(() => {
     console.log(`🖥️ [CPU] ${txtCpu} | ${txtRam}${txtVel}`);
 }, SEGUNDOS_LOG_CPU * 1000);
 
+// Para la playlist musical: si el origen es un master HLS, elegir la variante
+// de 648p (o la más cercana inferior). Si no existe, usar la variante más pequeña
+// disponible y el filtro de FFmpeg la ajustará a 648p.
+async function resolverVarianteHls648(url) {
+    if (!url || !/\.m3u8(?:[?#]|$)/i.test(url)) return url;
+    try {
+        const r = await axios.get(url, {
+            responseType: 'text',
+            timeout: 12000,
+            headers: { 'User-Agent': UA_NAVEGADOR }
+        });
+        const manifiesto = String(r.data || '');
+        if (!manifiesto.includes('#EXTM3U')) return url;
+
+        const lineas = manifiesto.split(/\r?\n/);
+        const variantes = [];
+        for (let i = 0; i < lineas.length; i++) {
+            const linea = lineas[i].trim();
+            if (!linea.startsWith('#EXT-X-STREAM-INF:')) continue;
+            const attrs = linea.slice(linea.indexOf(':') + 1);
+            const res = attrs.match(/RESOLUTION=(\d+)x(\d+)/i);
+            const bw = attrs.match(/(?:AVERAGE-BANDWIDTH|BANDWIDTH)=(\d+)/i);
+            let uri = '';
+            for (let j = i + 1; j < lineas.length; j++) {
+                const candidate = lineas[j].trim();
+                if (candidate && !candidate.startsWith('#')) { uri = candidate; break; }
+            }
+            if (!uri) continue;
+            const height = res ? Number(res[2]) : 0;
+            variantes.push({ url: new URL(uri, url).toString(), height, bandwidth: bw ? Number(bw[1]) : 0 });
+        }
+        if (!variantes.length) return url;
+        const inferiores = variantes.filter(v => v.height > 0 && v.height <= 648);
+        const elegidas = inferiores.length
+            ? inferiores.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
+            : variantes.sort((a, b) => (a.height || Infinity) - (b.height || Infinity) || a.bandwidth - b.bandwidth);
+        const elegida = elegidas[0];
+        console.log(`🎚️ [MÚSICA] Variante HLS elegida: ${elegida.height || 'resolución no indicada'}p (objetivo 648p).`);
+        return elegida.url;
+    } catch (e) {
+        console.log(`⚠️ [MÚSICA] No se pudo leer el master HLS; se usará la URL original: ${e.message}`);
+        return url;
+    }
+}
+
 function corregirUrl(url) {
     if (!url) return FALLBACK_IMAGE;
     if (url.includes("dropbox.com")) {
@@ -1104,7 +1149,9 @@ function obtenerElementoActualEnEmision() {
         return {
             tipo: 'dataset_playlist',
             claveSlot: slotCompletado || null,
-            secuencia: [{ url: corregirUrl(itemPlaylist.url), logo: true, logoDer: false, numeroImagen, recodificar: true, permiteBanner: true, desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}` }]
+            // Solo la música usa la variante de origen de hasta 648p y conserva su número.
+            // La salida general del canal y los demás programas no se modifican.
+            secuencia: [{ url: corregirUrl(itemPlaylist.url), logo: false, logoDer: false, numeroImagen, calidadAuto648: true, recodificar: true, permiteBanner: false, desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}` }]
         };
     }
 
@@ -1276,7 +1323,10 @@ async function motorCanalC() {
             // se conserva al cambiar de episodio/video y se reinicia al entrar otro programa.
             // Posición horizontal del logo (LOGO_X fijo)
             let xPos = video.logoDer ? `main_w-overlay_w-${LOGO_X}` : String(LOGO_X);
-            const urlFinal = corregirUrl(video.url);
+            let urlFinal = corregirUrl(video.url);
+            if (video.calidadAuto648) {
+                urlFinal = await resolverVarianteHls648(urlFinal);
+            }
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
             const modoC = (datasetConfig.ajustes || AJUSTES_DEFECTO).modoCodificacion || 'equilibrado';
@@ -1343,7 +1393,7 @@ async function motorCanalC() {
                     ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];`
                     : `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
                 if (video.numeroImagen) {
-                    filterComplex += `[2:v]scale=210:210:force_original_aspect_ratio=decrease,pad=210:210:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero];[v1][numero]overlay=20:main_h-overlay_h-20:shortest=1[v2];`;
+                    filterComplex += `[2:v]scale=130:130:force_original_aspect_ratio=decrease,pad=130:130:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero];[v1][numero]overlay=main_w-overlay_w-36:main_h-overlay_h-36:shortest=1[v2];`;
                     filterComplex += `[v2]format=yuv420p[v];`;
                 } else {
                     filterComplex += `[v1]format=yuv420p[v];`;
