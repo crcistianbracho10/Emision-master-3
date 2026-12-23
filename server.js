@@ -105,7 +105,6 @@ const AJUSTES_DEFECTO = {
     toleranciaMinutos: 3
 };
 
-let playlistDataset = [];
 let datasetConfig = {
     vivo: [],
     programacion: [],
@@ -278,8 +277,6 @@ app.get('/api/diagnostico-dataset', (req, res) => {
         sincronizacionEnCurso: sincronizacionDatasetEnCurso,
         archivos: diagnosticoDataset.archivos,
         programasEnHorario: Array.isArray(datasetConfig.programacion) ? datasetConfig.programacion.length : 0,
-        videosPlaylistDataset: playlistDataset.length,
-        imagenesNumeradas: 'numeros/10.png a numeros/1.png',
         listasDinamicas: Object.keys(listasProgramasPorArchivo),
         programaEnAire: estadoActualTransmision.programaActual,
         tituloEnAire: estadoActualTransmision.tituloActual
@@ -322,60 +319,11 @@ async function descargarArchivoDataset(nombreArchivo) {
     }
 }
 
-// Lee archivos de texto del Dataset sin intentar convertirlos obligatoriamente a JSON.
-async function descargarTextoDataset(nombreArchivo) {
-    try {
-        const ruta = String(nombreArchivo || '').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
-        const url = `https://huggingface.co/datasets/${DATASET_REPO_ID}/raw/${DATASET_BRANCH}/${ruta}?nocache=${Date.now()}`;
-        const r = await axios.get(url, { headers: { ...(HF_TOKEN ? { Authorization: `Bearer ${HF_TOKEN}` } : {}), 'Cache-Control': 'no-cache' }, timeout: 15000, responseType: 'text', transformResponse: [v => v], validateStatus: () => true });
-        if (r.status < 200 || r.status >= 300) {
-            diagnosticoDataset.archivos[nombreArchivo] = { ok: false, status: r.status, error: `HTTP ${r.status}` };
-            console.log(`⚠️ [HF] ${nombreArchivo}: HTTP ${r.status}`);
-            return null;
-        }
-        diagnosticoDataset.archivos[nombreArchivo] = { ok: true, status: r.status, ms: 0, tipo: 'texto' };
-        return String(r.data || '');
-    } catch (e) {
-        console.log(`⚠️ [HF] No se pudo leer ${nombreArchivo}: ${e.message}`);
-        return null;
-    }
-}
-
-function interpretarPlaylistDataset(texto) {
-    if (typeof texto !== 'string' || !texto.trim()) return [];
-    let filas;
-    try {
-        const json = JSON.parse(texto);
-        filas = Array.isArray(json) ? json : (Array.isArray(json.playlist) ? json.playlist : (Array.isArray(json.videos) ? json.videos : null));
-    } catch (e) { filas = null; }
-    if (!filas) filas = texto.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith('#'));
-    return filas.map((item, i) => {
-        if (typeof item === 'string') return { url: item.trim(), title: `Playlist ${i + 1}`, numero: null };
-        if (!item || typeof item !== 'object') return null;
-        const titulo = String(item.titulo || item.title || item.nombre || `Playlist ${i + 1}`).trim();
-        const artista = String(item.artista || '').trim();
-        return {
-            ...item,
-            numero: Number.isFinite(Number(item.numero)) ? Number(item.numero) : null,
-            url: item.video || item.url || item.src || '',
-            title: artista ? `${titulo} — ${artista}` : titulo
-        };
-    }).filter(x => x && typeof x.url === 'string' && x.url.trim())
-      .sort((a, b) => {
-          if (a.numero !== null && b.numero !== null) return b.numero - a.numero;
-          if (a.numero !== null) return -1;
-          if (b.numero !== null) return 1;
-          return 0;
-      });
-}
-
 function normalizarArchivoListaPrograma(valor) {
     if (typeof valor !== 'string' || !valor.trim()) return null;
     let ruta = valor.trim().replace(/\\/g, '/').replace(/^\/+/, '');
     if (ruta.includes('..') || /^https?:\/\//i.test(ruta)) return null;
-    // playlist.txt es una lista principal ubicada en la raíz del Dataset.
-    // Los nombres simples de otros programas conservan la carpeta programas/.
-    if (!ruta.includes('/') && ruta.toLowerCase() !== 'playlist.txt') ruta = `programas/${ruta}`;
+    if (!ruta.includes('/')) ruta = `programas/${ruta}`;
     if (!/\.[a-z0-9]+$/i.test(ruta)) ruta += '.txt';
     return ruta;
 }
@@ -437,9 +385,18 @@ async function sincronizarDataset() {
     if (!HF_TOKEN) console.log('⚠️ [HF] HF_TOKEN no está configurado. Si el dataset es privado, Hugging Face rechazará las descargas. Usa un Access Token, no la contraseña de tu cuenta.');
     try {
         const entradas = Object.entries(CLAVES_PANEL);
-        const [remotos, playlistTextoRemoto] = await Promise.all([
+        const [remotos, playlistGistRemota] = await Promise.all([
             Promise.all(entradas.map(async ([clave, info]) => [clave, await descargarArchivoDataset(info.archivo)])),
-            descargarTextoDataset('playlist.txt')
+            (async () => {
+                try {
+                    const sep = GIST_FALLBACK_URL.includes('?') ? '&' : '?';
+                    const r = await axios.get(`${GIST_FALLBACK_URL}${sep}nocache=${Date.now()}`, { timeout: 12000, headers: { 'Cache-Control': 'no-cache' } });
+                    return Array.isArray(r.data) ? r.data : JSON.parse(r.data);
+                } catch (e) {
+                    console.log(`⚠️ [GIST] No se pudo actualizar la lista: ${e.response ? `HTTP ${e.response.status}` : e.message}`);
+                    return null;
+                }
+            })()
         ]);
 
         for (const [clave, remoto] of remotos) {
@@ -466,11 +423,8 @@ async function sincronizarDataset() {
             }
         }
 
-        if (playlistTextoRemoto !== null) {
-            playlistDataset = interpretarPlaylistDataset(playlistTextoRemoto);
-            console.log(`📃 [PLAYLIST] Dataset actualizado: ${playlistDataset.length} videos; orden de emisión 10 → 1.`);
-        }
-        // Las imágenes numeradas se leen directamente del Dataset mediante el proxy privado /_hf/numeros/.
+        if (playlistGistRemota) datasetConfig.playlistGist = playlistGistRemota;
+        // Las imágenes de banner/personaje ya no se descargan: se mantiene la programación de eventos.
 
         const disponibles = remotos.filter(([, datos]) => datos !== null).length;
         const firma = JSON.stringify(datasetConfig.programacion || []);
@@ -717,11 +671,6 @@ function corregirUrl(url) {
         return url.replace(/www\.dropbox\.com/, "dl.dropboxusercontent.com")
                   .replace(/\?dl=0/, "").replace(/\?dl=1/, "");
     }
-    // Una ruta relativa de playlist.txt también apunta al Dataset, nunca al disco local.
-    if (!/^https?:\/\//i.test(url) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
-        const rutaDataset = url.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
-        return `http://127.0.0.1:${port}/_hf/${rutaDataset}`;
-    }
     // Videos de tu dataset (repositorio privado): ffmpeg los lee por el servidor, que usa el token
     const prefijoHF = `https://huggingface.co/datasets/${DATASET_REPO_ID}/`;
     if (url.startsWith(prefijoHF)) {
@@ -870,8 +819,7 @@ function obtenerListaDePrograma(prog) {
     if (n.includes('magazine')) return datasetConfig.magazine;
     if (n.includes('secretos') || n.includes('prosperidad')) return datasetConfig.secretosProsperidad;
     if (n.includes('cartas') || n.includes('taron')) return datasetConfig.cartasTaron;
-    // No sustituir una lista desconocida o no cargada por Magazine Zuliano.
-    return [];
+    return datasetConfig.magazine.length > 0 ? datasetConfig.magazine : datasetConfig.cartasTaron;
 }
 
 // Decide si hay que saltar el resto de la secuencia (solo ENTRE videos, nunca a mitad de uno)
@@ -1052,8 +1000,7 @@ function obtenerElementoActualEnEmision() {
                 let videoObj1 = listaPrograma[indice1];
                 secuenciaBloque.push({
                     url: corregirUrl(videoObj1.video || videoObj1.url),
-                    logo: prog.logo !== false,
-                    recodificar: prog.recodificar === true,
+                    logo: true,
                     logoDer: false,
                     permiteBanner: true, // aquí sí se muestra la cuenta regresiva del evento
                     desc: `${prog.nombre} (Parte 1 - ${indice1 + 1}/${total})`,
@@ -1068,8 +1015,7 @@ function obtenerElementoActualEnEmision() {
                 let videoObj2 = listaPrograma[indice2];
                 secuenciaBloque.push({
                     url: corregirUrl(videoObj2.video || videoObj2.url),
-                    logo: prog.logo !== false,
-                    recodificar: prog.recodificar === true,
+                    logo: true,
                     logoDer: false,
                     permiteBanner: true,
                     desc: `${prog.nombre} (Parte 2 - ${indice2 + 1}/${total})`,
@@ -1091,20 +1037,17 @@ function obtenerElementoActualEnEmision() {
         }
     }
 
-    if (playlistDataset.length > 0) {
-        if (indiceGistActual >= playlistDataset.length) indiceGistActual = 0;
-        const itemPlaylist = playlistDataset[indiceGistActual];
-        const numeroImagen = Number.isFinite(Number(itemPlaylist.numero))
-            ? Math.max(1, Math.min(10, Number(itemPlaylist.numero)))
-            : Math.max(1, Math.min(10, 10 - (indiceGistActual % 10)));
+    if (datasetConfig.playlistGist.length > 0) {
+        if (indiceGistActual >= datasetConfig.playlistGist.length) indiceGistActual = 0;
+        let itemGist = datasetConfig.playlistGist[indiceGistActual];
         indiceGistActual++;
-        estadoActualTransmision.tituloActual = itemPlaylist.title || `Playlist ${numeroImagen}`;
-        estadoActualTransmision.programaActual = 'Playlist del Dataset';
-        estadoActualTransmision.aContinuacion = 'Programación en Espera';
+        estadoActualTransmision.tituloActual = itemGist.title || "Canal C Playlist";
+        estadoActualTransmision.programaActual = "Bloque Rotativo Gist";
+        estadoActualTransmision.aContinuacion = "Programación en Espera";
         return {
-            tipo: 'dataset_playlist',
+            tipo: 'gist',
             claveSlot: slotCompletado || null,
-            secuencia: [{ url: corregirUrl(itemPlaylist.url), logo: true, logoDer: false, numeroImagen, recodificar: true, permiteBanner: true, desc: `Playlist Dataset ${numeroImagen}: ${itemPlaylist.title || itemPlaylist.url}` }]
+            secuencia: [{ url: corregirUrl(itemGist.video || itemGist.url), logo: true, logoDer: false, permiteBanner: true, desc: "Gist Respaldo" }]
         };
     }
 
@@ -1292,13 +1235,6 @@ async function motorCanalC() {
             console.log(`⚙️ [CALIDAD] ${sel.nombre} fija | ${sel.w}x${sel.h} | video ${kbpsV}k + audio ${BITRATE_AUDIO}k | ${FPS_SALIDA} fps | cuadro clave cada ${SEGUNDOS_CUADRO_CLAVE}s | x264 ${presetX264} | hilos ${HILOS}`);
             console.log(`🖼️ [LOGO] ${video.logo ? (LOGO_PATH ? 'activo en este video' : 'este video lleva logo pero FALTA Canal_C.png en el servidor') : 'este video va sin logo (así está en la programación)'}`);
 
-            // Por defecto los videos sin logo (intro, publicidad, clasificación y
-            // 'a continuación') pasan en COPY: no se decodifican ni recodifican.
-            // Si el video lleva logo, FFmpeg debe codificarlo para poder superponerlo.
-            // Un programa puede forzar recodificación con recodificar: true en programacion.txt.
-            const recodificar = Boolean(video.logo || video.recodificar === true || video.numeroImagen);
-            console.log(`🎞️ [CODIFICACIÓN] ${recodificar ? 'Recodificando' : 'COPY (sin recodificar)'} | ${video.desc}`);
-
             let ffmpegArgs = [
                 '-reconnect', '1',
                 '-reconnect_streamed', '1',
@@ -1309,58 +1245,47 @@ async function motorCanalC() {
                 '-user_agent', UA_NAVEGADOR,
                 '-probesize', '2M',
                 '-analyzeduration', '2000000',
-                ...(HILOS ? ['-threads', HILOS] : []),
+                ...(HILOS ? ['-threads', HILOS, '-filter_complex_threads', HILOS] : []),
                 '-thread_queue_size', '512',
                 '-re',
-                '-i', urlFinal
+                '-i', urlFinal,
+                // Si el logo no está en el servidor, se usa un cuadro transparente para que el canal salga igual (sin logo)
+                ...(LOGO_PATH
+                    ? ['-i', LOGO_PATH]
+                    : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba'])
             ];
 
-            if (!recodificar) {
-                // Copia directa de audio/video. No se altera resolución, FPS ni códec.
-                // Esto reduce mucho el uso de CPU, pero el origen debe ser compatible con MPEG-TS.
-                ffmpegArgs.push(
-                    '-map', '0:v:0', '-map', '0:a?',
-                    '-c', 'copy',
-                    '-mpegts_flags', '+resend_headers',
-                    '-muxdelay', '0', '-flush_packets', '1',
-                    '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`
-                );
-            } else {
-                // Solo los videos con logo o marcados explícitamente se recodifican.
-                ffmpegArgs.push(
-                    ...(LOGO_PATH
-                        ? ['-i', LOGO_PATH]
-                        : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba'])
-                );
-                if (video.numeroImagen) {
-                    const imagenDataset = `http://127.0.0.1:${port}/_hf/numeros/${video.numeroImagen}.png`;
-                    ffmpegArgs.push('-loop', '1', '-framerate', String(FPS_SALIDA), '-i', imagenDataset);
-                }
-                const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
-                const logoX720 = Math.round(LOGO_X * sel.w / 1920);
-                const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
-                let filterComplex = video.logo
-                    ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];`
-                    : `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
-                if (video.numeroImagen) {
-                    filterComplex += `[2:v]scale=210:210:force_original_aspect_ratio=decrease,pad=210:210:(ow-iw)/2:(oh-ih)/2:color=black@0,format=rgba[numero];[v1][numero]overlay=20:main_h-overlay_h-20:shortest=1[v2];`;
-                    filterComplex += `[v2]format=yuv420p[v];`;
-                } else {
-                    filterComplex += `[v1]format=yuv420p[v];`;
-                }
-                filterComplex += `[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
-                ffmpegArgs.push(
-                    '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
-                    ...(HILOS ? ['-threads', HILOS] : []),
-                    '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
-                    '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
-                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
-                    '-max_muxing_queue_size', '1024',
-                    '-muxdelay', '0', '-flush_packets', '1',
-                    '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`
-                );
-            }
+            // Videos sin logo y sin banner (intros, publicidad, clasificación, "a continuación"):
+            // se escalan directo a 648p, sin pasar por el lienzo de 1080p (ahorra CPU).
+            const directo720 = !video.logo && !video.permiteBanner;
+
+            // Logo: tamaño desde LOGO_TAMANO; posición fija (LOGO_X, LOGO_Y)
+            const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
+            const logoX720 = Math.round(LOGO_X * sel.w / 1920);
+            const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
+            let filterComplex = video.logo ?
+                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];` :
+                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
+
+            let etiqueta = 'v1';
+
+            // Se eliminan los elementos gráficos secundarios:
+            // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
+            // Se conserva únicamente el logo del canal y la programación.
+
+            filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+
+            ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
+            ffmpegArgs.push(
+                '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
+                ...(HILOS ? ['-threads', HILOS] : []),
+                '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
+                '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
+                '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
+                '-max_muxing_queue_size', '1024',
+                '-muxdelay', '0', '-flush_packets', '1',
+                '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
+            );
 
             await new Promise((resolve) => {
                 const ffmpegProc = spawn('ffmpeg', ffmpegArgs);
