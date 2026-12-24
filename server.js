@@ -1000,7 +1000,8 @@ function obtenerElementoActualEnEmision() {
                 let videoObj1 = listaPrograma[indice1];
                 secuenciaBloque.push({
                     url: corregirUrl(videoObj1.video || videoObj1.url),
-                    logo: true,
+                    logo: prog.logo !== false,
+                    recodificar: prog.recodificar === true,
                     logoDer: false,
                     permiteBanner: true, // aquí sí se muestra la cuenta regresiva del evento
                     desc: `${prog.nombre} (Parte 1 - ${indice1 + 1}/${total})`,
@@ -1015,7 +1016,8 @@ function obtenerElementoActualEnEmision() {
                 let videoObj2 = listaPrograma[indice2];
                 secuenciaBloque.push({
                     url: corregirUrl(videoObj2.video || videoObj2.url),
-                    logo: true,
+                    logo: prog.logo !== false,
+                    recodificar: prog.recodificar === true,
                     logoDer: false,
                     permiteBanner: true,
                     desc: `${prog.nombre} (Parte 2 - ${indice2 + 1}/${total})`,
@@ -1235,6 +1237,13 @@ async function motorCanalC() {
             console.log(`⚙️ [CALIDAD] ${sel.nombre} fija | ${sel.w}x${sel.h} | video ${kbpsV}k + audio ${BITRATE_AUDIO}k | ${FPS_SALIDA} fps | cuadro clave cada ${SEGUNDOS_CUADRO_CLAVE}s | x264 ${presetX264} | hilos ${HILOS}`);
             console.log(`🖼️ [LOGO] ${video.logo ? (LOGO_PATH ? 'activo en este video' : 'este video lleva logo pero FALTA Canal_C.png en el servidor') : 'este video va sin logo (así está en la programación)'}`);
 
+            // Por defecto los videos sin logo (intro, publicidad, clasificación y
+            // 'a continuación') pasan en COPY: no se decodifican ni recodifican.
+            // Si el video lleva logo, FFmpeg debe codificarlo para poder superponerlo.
+            // Un programa puede forzar recodificación con recodificar: true en programacion.txt.
+            const recodificar = Boolean(video.logo || video.recodificar === true);
+            console.log(`🎞️ [CODIFICACIÓN] ${recodificar ? 'Recodificando' : 'COPY (sin recodificar)'} | ${video.desc}`);
+
             let ffmpegArgs = [
                 '-reconnect', '1',
                 '-reconnect_streamed', '1',
@@ -1245,47 +1254,48 @@ async function motorCanalC() {
                 '-user_agent', UA_NAVEGADOR,
                 '-probesize', '2M',
                 '-analyzeduration', '2000000',
-                ...(HILOS ? ['-threads', HILOS, '-filter_complex_threads', HILOS] : []),
+                ...(HILOS ? ['-threads', HILOS] : []),
                 '-thread_queue_size', '512',
                 '-re',
-                '-i', urlFinal,
-                // Si el logo no está en el servidor, se usa un cuadro transparente para que el canal salga igual (sin logo)
-                ...(LOGO_PATH
-                    ? ['-i', LOGO_PATH]
-                    : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba'])
+                '-i', urlFinal
             ];
 
-            // Videos sin logo y sin banner (intros, publicidad, clasificación, "a continuación"):
-            // se escalan directo a 648p, sin pasar por el lienzo de 1080p (ahorra CPU).
-            const directo720 = !video.logo && !video.permiteBanner;
-
-            // Logo: tamaño desde LOGO_TAMANO; posición fija (LOGO_X, LOGO_Y)
-            const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
-            const logoX720 = Math.round(LOGO_X * sel.w / 1920);
-            const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
-            let filterComplex = video.logo ?
-                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];` :
-                `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
-
-            let etiqueta = 'v1';
-
-            // Se eliminan los elementos gráficos secundarios:
-            // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
-            // Se conserva únicamente el logo del canal y la programación.
-
-            filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-
-            ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
-            ffmpegArgs.push(
-                '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
-                ...(HILOS ? ['-threads', HILOS] : []),
-                '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
-                '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
-                '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
-                '-max_muxing_queue_size', '1024',
-                '-muxdelay', '0', '-flush_packets', '1',
-                '-f', 'mpegts', 'udp://127.0.0.1:9999?pkt_size=1316'
-            );
+            if (!recodificar) {
+                // Copia directa de audio/video. No se altera resolución, FPS ni códec.
+                // Esto reduce mucho el uso de CPU, pero el origen debe ser compatible con MPEG-TS.
+                ffmpegArgs.push(
+                    '-map', '0:v:0', '-map', '0:a?',
+                    '-c', 'copy',
+                    '-mpegts_flags', '+resend_headers',
+                    '-muxdelay', '0', '-flush_packets', '1',
+                    '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`
+                );
+            } else {
+                // Solo los videos con logo o marcados explícitamente se recodifican.
+                ffmpegArgs.push(
+                    ...(LOGO_PATH
+                        ? ['-i', LOGO_PATH]
+                        : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba'])
+                );
+                const logoAncho = Math.max(30, Math.round(LOGO_TAMANO * sel.w / 1920));
+                const logoX720 = Math.round(LOGO_X * sel.w / 1920);
+                const logoY720 = Math.round(LOGO_Y * sel.h / 1080);
+                let filterComplex = video.logo
+                    ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];`
+                    : `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
+                filterComplex += `[v1]format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
+                ffmpegArgs.push(
+                    '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
+                    ...(HILOS ? ['-threads', HILOS] : []),
+                    '-b:v', bitrateV, '-maxrate', maxrateV, '-bufsize', bufsizeV,
+                    '-g', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-keyint_min', String(Math.round(FPS_SALIDA * SEGUNDOS_CUADRO_CLAVE)), '-sc_threshold', '0',
+                    '-c:a', 'aac', '-b:a', `${BITRATE_AUDIO}k`, '-ac', '2',
+                    '-max_muxing_queue_size', '1024',
+                    '-muxdelay', '0', '-flush_packets', '1',
+                    '-f', 'mpegts', `udp://127.0.0.1:${RTMP_PUENTE_PUERTO}?pkt_size=1316`
+                );
+            }
 
             await new Promise((resolve) => {
                 const ffmpegProc = spawn('ffmpeg', ffmpegArgs);
@@ -1558,3 +1568,4 @@ app.listen(port, () => {
     console.log(`🚀 Servidor de Canal C corriendo en el puerto ${port}`);
     motorCanalC();
 }); 
+ 
