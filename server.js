@@ -1273,7 +1273,7 @@ async function motorCanalC() {
             // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
             // Se conserva únicamente el logo del canal y la programación.
 
-            filterComplex += `[${etiqueta}]scale=${sel.w}:${sel.h}:flags=fast_bilinear,format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+            filterComplex += `[${etiqueta}]format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
 
             ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
             ffmpegArgs.push(
@@ -1346,9 +1346,7 @@ async function motorCanalC() {
                                 salud.speed = v; salud.t = Date.now();
                                 if (v < 0.9 && Date.now() - inicioProcTs > 15000 && Date.now() - salud.ultimoAviso > 30000) {
                                     salud.ultimoAviso = Date.now();
-                                    const carga = os.loadavg()[0].toFixed(1), nuc = os.cpus().length;
-                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x = se congela). Carga del servidor: ${carga} de ${nuc} núcleos. ` +
-                                        (os.loadavg()[0] < nuc * 0.7 ? 'El servidor no está saturado: el problema es ese video o su hosting (revísalo en el panel).' : 'El servidor está saturado: baja BITRATE_VIDEO (ej. 800) o FPS_SALIDA (ej. 20).'));
+                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x indica que FFmpeg procesa más lento que el tiempo real). Revisa la cuota de CPU del contenedor y la lectura del archivo; la carga del host no permite identificar por sí sola la causa.`);
                                 }
                                 // Lentitud sostenida en un video que no es episodio: se corta y se salta por 1 hora
                                 if (v < 0.5 && Date.now() - inicioProcTs > 10000) {
@@ -1558,3 +1556,4 @@ app.listen(port, () => {
     console.log(`🚀 Servidor de Canal C corriendo en el puerto ${port}`);
     motorCanalC();
 });  
+ 
