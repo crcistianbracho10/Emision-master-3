@@ -68,8 +68,8 @@ const HILOS = process.env.FFMPEG_THREADS || String(Math.max(1, Math.round(nucleo
 // ---------------------------------------------------------------
 const PERFIL = { nombre: '648p', w: 1152, h: 648, kbps: 2000, preset: 'ultrafast' };
 const BITRATE_VIDEO = Math.max(0, parseInt(process.env.BITRATE_VIDEO, 10) || 0); // kbps; 0 = el del perfil (2000)
-const BITRATE_AUDIO = Math.max(32, parseInt(process.env.BITRATE_AUDIO, 10) || 96); // kbps
-const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 24));
+const BITRATE_AUDIO = Math.max(32, parseInt(process.env.BITRATE_AUDIO, 10) || 128); // kbps
+const FPS_SALIDA = Math.min(30, Math.max(10, parseInt(process.env.FPS_SALIDA, 10) || 19));
 // Cada cuántos segundos hay un cuadro clave. Menos segundos = el reproductor arranca más rápido (sin irse tanto del vivo).
 const SEGUNDOS_CUADRO_CLAVE = 1.5;
 // Logo del canal: el tamaño se cambia con la variable de entorno LOGO_TAMANO (en píxeles).
@@ -646,6 +646,7 @@ function memoriaContenedorMB() {
 
 const SEGUNDOS_LOG_CPU = Math.max(5, Number(process.env.CPU_LOG_SEGUNDOS) || 30);
 let cpuAnterior = { t: Date.now(), seg: cpuUsadaSegundos() };
+let ultimoCpuPct = null;
 setInterval(() => {
     const ahora = Date.now();
     const seg = cpuUsadaSegundos();
@@ -654,9 +655,11 @@ setInterval(() => {
     if (seg !== null && cpuAnterior.seg !== null) {
         const nucleosUsados = (seg - cpuAnterior.seg) / ((ahora - cpuAnterior.t) / 1000);
         const pct = Math.round((nucleosUsados / nuc) * 100);
+        ultimoCpuPct = pct;
         txtCpu = `CPU: ${pct}% (${nucleosUsados.toFixed(2)} de ${Math.round(nuc * 100) / 100} núcleos)`;
     } else {
-        txtCpu = `CPU (carga 1 min): ${os.loadavg()[0].toFixed(2)} de ${os.cpus().length} núcleos`;
+        ultimoCpuPct = null;
+        txtCpu = 'CPU del contenedor: medición no disponible';
     }
     cpuAnterior = { t: ahora, seg };
     const { usoMB, limMB } = memoriaContenedorMB();
@@ -1255,7 +1258,7 @@ async function motorCanalC() {
                 '-probesize', '2M',
                 '-analyzeduration', '2000000',
                 ...(HILOS ? ['-threads', HILOS] : []),
-                '-thread_queue_size', '512',
+                '-thread_queue_size', '128',
                 '-re',
                 '-i', urlFinal
             ];
@@ -1284,7 +1287,8 @@ async function motorCanalC() {
                     ? `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[bg];[1:v]scale=${logoAncho}:-1:force_original_aspect_ratio=decrease[logo];[bg][logo]overlay=${video.logoDer ? `main_w-overlay_w-${logoX720}` : logoX720}:${logoY720}[v1];`
                     : `[0:v]fps=${FPS_SALIDA},scale=${sel.w}:${sel.h}:flags=${scaleFlags},setsar=1[v1];`;
                 filterComplex += `[v1]format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
-                ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
+                // Un hilo para los filtros evita crear trabajadores que compitan por la cuota limitada.
+                ffmpegArgs.push('-filter_complex_threads', '1', '-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
                 ffmpegArgs.push(
                     '-c:v', 'libx264', '-preset', presetX264, '-tune', 'zerolatency',
                     ...(HILOS ? ['-threads', HILOS] : []),
@@ -1356,9 +1360,8 @@ async function motorCanalC() {
                                 salud.speed = v; salud.t = Date.now();
                                 if (v < 0.9 && Date.now() - inicioProcTs > 15000 && Date.now() - salud.ultimoAviso > 30000) {
                                     salud.ultimoAviso = Date.now();
-                                    const carga = os.loadavg()[0].toFixed(1), nuc = os.cpus().length;
-                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x = se congela). Carga del servidor: ${carga} de ${nuc} núcleos. ` +
-                                        (os.loadavg()[0] < nuc * 0.7 ? 'El servidor no está saturado: el problema es ese video o su hosting (revísalo en el panel).' : 'El servidor está saturado: baja BITRATE_VIDEO (ej. 800) o FPS_SALIDA (ej. 20).'));
+                                    const cpuTexto = ultimoCpuPct === null ? 'CPU del contenedor: sin muestra disponible' : `CPU del contenedor: ${ultimoCpuPct}%`;
+                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x = no alcanza tiempo real). ${cpuTexto}. Se conservan resolución, FPS y bitrate; revisa primero el rendimiento de codificación y la fuente del video.`);
                                 }
                                 // Lentitud sostenida en un video que no es episodio: se corta y se salta por 1 hora
                                 if (v < 0.5 && Date.now() - inicioProcTs > 10000) {
@@ -1568,4 +1571,5 @@ app.listen(port, () => {
     console.log(`🚀 Servidor de Canal C corriendo en el puerto ${port}`);
     motorCanalC();
 }); 
+ 
  
