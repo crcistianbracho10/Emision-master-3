@@ -645,6 +645,7 @@ function memoriaContenedorMB() {
 }
 
 const SEGUNDOS_LOG_CPU = Math.max(5, Number(process.env.CPU_LOG_SEGUNDOS) || 30);
+let ultimoUsoCpuContenedor = null; // porcentaje de la cuota cgroup, no de los núcleos del host
 let cpuAnterior = { t: Date.now(), seg: cpuUsadaSegundos() };
 setInterval(() => {
     const ahora = Date.now();
@@ -654,9 +655,10 @@ setInterval(() => {
     if (seg !== null && cpuAnterior.seg !== null) {
         const nucleosUsados = (seg - cpuAnterior.seg) / ((ahora - cpuAnterior.t) / 1000);
         const pct = Math.round((nucleosUsados / nuc) * 100);
+        ultimoUsoCpuContenedor = pct;
         txtCpu = `CPU: ${pct}% (${nucleosUsados.toFixed(2)} de ${Math.round(nuc * 100) / 100} núcleos)`;
     } else {
-        txtCpu = `CPU (carga 1 min): ${os.loadavg()[0].toFixed(2)} de ${os.cpus().length} núcleos`;
+        txtCpu = 'CPU del contenedor: no disponible (no se pudo leer la métrica cgroup)';
     }
     cpuAnterior = { t: ahora, seg };
     const { usoMB, limMB } = memoriaContenedorMB();
@@ -1255,6 +1257,8 @@ async function motorCanalC() {
                 '-probesize', '2M',
                 '-analyzeduration', '2000000',
                 ...(HILOS ? ['-threads', HILOS] : []),
+                '-filter_threads', '1',
+                '-filter_complex_threads', '1',
                 '-thread_queue_size', '512',
                 '-re',
                 '-i', urlFinal
@@ -1356,9 +1360,11 @@ async function motorCanalC() {
                                 salud.speed = v; salud.t = Date.now();
                                 if (v < 0.9 && Date.now() - inicioProcTs > 15000 && Date.now() - salud.ultimoAviso > 30000) {
                                     salud.ultimoAviso = Date.now();
-                                    const carga = os.loadavg()[0].toFixed(1), nuc = os.cpus().length;
-                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x = se congela). Carga del servidor: ${carga} de ${nuc} núcleos. ` +
-                                        (os.loadavg()[0] < nuc * 0.7 ? 'El servidor no está saturado: el problema es ese video o su hosting (revísalo en el panel).' : 'El servidor está saturado: baja BITRATE_VIDEO (ej. 800) o FPS_SALIDA (ej. 20).'));
+                                    const cuota = nucleosDisponibles();
+                                    const uso = ultimoUsoCpuContenedor === null
+                                        ? 'uso de CPU del contenedor aún no disponible'
+                                        : `CPU del contenedor ${ultimoUsoCpuContenedor}% de su cuota (${cuota.toFixed(2)} núcleos)`;
+                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x = no alcanza tiempo real). ${uso}. La carga del host (os.loadavg) no sirve para determinar si este contenedor está saturado.`);
                                 }
                                 // Lentitud sostenida en un video que no es episodio: se corta y se salta por 1 hora
                                 if (v < 0.5 && Date.now() - inicioProcTs > 10000) {
