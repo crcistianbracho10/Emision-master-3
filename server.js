@@ -1220,6 +1220,8 @@ async function motorCanalC() {
             // Posición horizontal del logo (LOGO_X fijo)
             let xPos = video.logoDer ? `main_w-overlay_w-${LOGO_X}` : String(LOGO_X);
             const urlFinal = corregirUrl(video.url);
+            // ffprobe distingue videos con audio de imágenes/archivos mudos antes de crear el filtro.
+            const fuenteTieneAudio = await ffprobeTieneAudio(urlFinal);
 
             // Modo de codificación (Ajustes → modoCodificacion): calidad = más CPU, ligero = menos CPU
             const modoC = (datasetConfig.ajustes || AJUSTES_DEFECTO).modoCodificacion || 'equilibrado';
@@ -1252,7 +1254,9 @@ async function motorCanalC() {
                 // Si el logo no está en el servidor, se usa un cuadro transparente para que el canal salga igual (sin logo)
                 ...(LOGO_PATH
                     ? ['-i', LOGO_PATH]
-                    : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba'])
+                    : ['-f', 'lavfi', '-i', 'color=c=black@0.0:s=16x16:d=1,format=rgba']),
+                // Si la fuente no tiene audio (por ejemplo, una imagen), se añade silencio en una entrada separada.
+                ...(!fuenteTieneAudio ? ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100'] : [])
             ];
 
             // Videos sin logo y sin banner (intros, publicidad, clasificación, "a continuación"):
@@ -1273,7 +1277,8 @@ async function motorCanalC() {
             // banner de eventos, cuenta regresiva, cintillo y avisos de continuidad.
             // Se conserva únicamente el logo del canal y la programación.
 
-            filterComplex += `[${etiqueta}]format=yuv420p[v];[0:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
+            const indiceAudio = fuenteTieneAudio ? 0 : 2; // entrada 2 = anullsrc (la 1 está reservada para logo/respaldo)
+            filterComplex += `[${etiqueta}]format=yuv420p[v];[${indiceAudio}:a]aresample=async=1000:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`;
 
             ffmpegArgs.push('-filter_complex', filterComplex, '-map', '[v]', '-map', '[a]');
             ffmpegArgs.push(
@@ -1346,7 +1351,7 @@ async function motorCanalC() {
                                 salud.speed = v; salud.t = Date.now();
                                 if (v < 0.9 && Date.now() - inicioProcTs > 15000 && Date.now() - salud.ultimoAviso > 30000) {
                                     salud.ultimoAviso = Date.now();
-                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x indica que FFmpeg procesa más lento que el tiempo real). Revisa la cuota de CPU del contenedor y la lectura del archivo; la carga del host no permite identificar por sí sola la causa.`);
+                                    console.log(`⚠️ [SEÑAL] "${video.desc}" va a ${v}x (menos de 1x significa que FFmpeg procesa más lento que el tiempo real). Revisa la cuota de CPU del contenedor y la lectura/decodificación de la fuente; la carga del host no identifica por sí sola la causa.`);
                                 }
                                 // Lentitud sostenida en un video que no es episodio: se corta y se salta por 1 hora
                                 if (v < 0.5 && Date.now() - inicioProcTs > 10000) {
@@ -1491,6 +1496,21 @@ const probarEnlaceVelocidad = async (enlace) => {
         return { ok: false, status: 0, error: e.message };
     }
 };
+
+// ---- Detectar si la fuente tiene audio (imágenes PNG/JPG normalmente no tienen) ----
+function ffprobeTieneAudio(u) {
+    return new Promise((resolve) => {
+        const http = /^https?:/i.test(u);
+        const args = ['-n', '19', 'ffprobe', '-v', 'error', ...(http ? ['-user_agent', UA_NAVEGADOR, '-timeout', '15000000'] : []),
+            '-select_streams', 'a:0', '-show_entries', 'stream=codec_type', '-of', 'default=nw=1:nk=1', u];
+        let out = '', p;
+        try { p = spawn('nice', args); } catch (e) { return resolve(false); }
+        const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch (e) {} }, 15000);
+        p.stdout.on('data', d => { out += d; });
+        p.on('error', () => { clearTimeout(t); resolve(false); });
+        p.on('close', () => { clearTimeout(t); resolve(out.trim().split(/\r?\n/).includes('audio')); });
+    });
+}
 
 // ---- Revisión de formato de videos (para encontrar el que se pone lento) ----
 function ffprobeInfo(u) {
